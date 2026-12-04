@@ -1963,6 +1963,24 @@ export class Board {
     this.cb.onStrokesAdded(copies);
   }
 
+  /**
+   * Bring the selected strokes in front of everything else, or send them behind it, keeping their
+   * order among themselves. The stack follows each stroke's time, so that time is what changes (and
+   * is saved, so the order holds on other devices and after a reload). Undoable like any change.
+   */
+  restackSelection(where: 'front' | 'back') {
+    if (!this.selection.size) return;
+    const chosen = [...this.selection].map((c) => c.s).sort(stackOrder);
+    const others = this.strokes.filter((c) => !this.selection.has(c));
+    const n = chosen.length;
+    const ends = where === 'front' ? this.strokes.slice(-n) : this.strokes.slice(0, n);
+    if (!others.length || ends.every((c) => this.selection.has(c))) return; // already there
+    const base = where === 'front' ? Math.max(Date.now(), strokeTime(others[others.length - 1].s) + 1) : strokeTime(others[0].s) - n;
+    const after = chosen.map((st, i) => ({ ...st, created_at: new Date(base + i).toISOString() }));
+    this.replaceCached(chosen, after);
+    this.cb.onStrokesReplaced(chosen, after);
+  }
+
   /** The Delete / Duplicate bar floats above the selection. */
   private positionSelectBar(box: { minX: number; minY: number; maxX: number; maxY: number } | null) {
     if (!box || this.active?.kind === 'move' || this.active?.kind === 'scale') {
@@ -1974,22 +1992,33 @@ export class Board {
     if (!this.selectBar) {
       const bar = document.createElement('div');
       bar.className = 'select-bar';
-      const btn = (label: string, fn: () => void) => {
+      const btn = (label: string, fn: () => void, title?: string) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.textContent = label;
+        if (title) {
+          b.title = title;
+          b.setAttribute('aria-label', title);
+        }
         b.addEventListener('pointerdown', (e) => e.stopPropagation());
         b.addEventListener('click', fn);
         return b;
       };
-      bar.append(btn('Duplicate', () => this.duplicateSelection()), btn('Delete', () => this.deleteSelection()));
+      bar.append(
+        btn('To front', () => this.restackSelection('front'), 'Bring to front'),
+        btn('To back', () => this.restackSelection('back'), 'Send to back'),
+        btn('Duplicate', () => this.duplicateSelection()),
+        btn('Delete', () => this.deleteSelection()),
+      );
       this.area.append(bar);
       this.selectBar = bar;
     }
     const s = this.scale;
     const left = ((box.minX + box.maxX) / 2 - this.scrollX) * s;
     const top = (box.minY - this.scrollY) * s;
-    this.selectBar.style.left = `${Math.max(8, Math.min(left, this.viewW - 8))}px`;
+    // Centred over the selection, but all of it on screen (it is wider than a phone's edge margin).
+    const half = this.selectBar.offsetWidth / 2;
+    this.selectBar.style.left = `${Math.max(8 + half, Math.min(left, this.viewW - 8 - half))}px`;
     // Above the selection, or below it when there is no room above (never over what is selected).
     const room = top - 46 >= 8;
     this.selectBar.style.top = `${room ? top - 46 : (box.maxY - this.scrollY) * s + 10}px`;

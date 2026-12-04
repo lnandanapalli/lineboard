@@ -673,7 +673,7 @@ html[data-rotation="90"] .settings-modal, html[data-rotation="270"] .settings-mo
   position: absolute; z-index: 4; transform: translateX(-50%); display: flex; gap: 2px; padding: 3px;
   background: var(--tip-bg); border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,0.2); touch-action: manipulation;
 }
-.select-bar button { border: 0; background: transparent; color: #fff; font-size: 13px; font-weight: 500; padding: 7px 11px; border-radius: 7px; cursor: pointer; }
+.select-bar button { border: 0; background: transparent; color: #fff; font-size: 13px; font-weight: 500; white-space: nowrap; padding: 7px 11px; border-radius: 7px; cursor: pointer; }
 .select-bar button:hover { background: rgba(255,255,255,0.14); }
 .swatch-more {
   position: relative; width: 28px; height: 28px; margin: 0 1px; border-radius: 50%; flex: none; display: grid; place-items: center; cursor: pointer;

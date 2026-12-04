@@ -282,6 +282,28 @@ export class HistoryPanel {
     await this.host.recorder.save(this.note.id, { strokes: this.host.board.allStrokes().map(toSnap), name: n, force: true });
   }
 
+  /** Delete the whole history of the note, after asking (named versions too). The note stays as it is. */
+  async deleteAll() {
+    const n = this.s.versions.length;
+    if (!n) return;
+    const named = this.s.versions.filter((v) => v.name).length;
+    const ok = await dialog({
+      title: 'Delete this note’s history?',
+      message:
+        `${n === 1 ? 'Its one saved version is' : `All ${n} saved versions are`} deleted for good${named ? `, named ones too (${named})` : ''}. ` +
+        'The note itself stays as it is now. New versions are saved again as you keep writing. This cannot be undone.',
+      ok: 'Delete history',
+      danger: true,
+    });
+    if (!ok || this.closed) return;
+    await this.host.recorder.clear(this.note.id);
+    this.snaps.clear();
+    if (this.closed) return;
+    this.state.setState({ selected: { current: true } });
+    await this.reload();
+    toast('History deleted.');
+  }
+
   async rename(v: VersionMeta) {
     const name = await dialog({ title: v.name ? 'Rename version' : 'Name this version', message: 'Named versions are kept until you remove the name.', input: v.name ?? '', ok: 'Save', maxLength: MAX_VERSION_NAME });
     if (name === null) return;
@@ -361,7 +383,11 @@ export function HistoryView({ panel }: { panel: HistoryPanel }) {
       </p>
       <div className="history-actions">
         {sel.current
-          ? [btn('Name current version', '', () => panel.nameCurrent()), btn('Make a copy', '', () => panel.copy())]
+          ? [
+              btn('Name current version', '', () => panel.nameCurrent()),
+              btn('Make a copy', '', () => panel.copy()),
+              ...(versions.length ? [btn('Delete history', 'danger-text', () => panel.deleteAll())] : []),
+            ]
           : [
               btn('Restore this version', 'primary', () => panel.restore(sel.v)),
               btn('Make a copy', '', () => panel.copy(sel.v)),

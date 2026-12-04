@@ -169,3 +169,32 @@ test('moving a stroke keeps its place in the stack (it does not jump in front); 
   const scale = 40 / (blues[0] - before[0]);
   await expect.poll(() => colourAt(b.x + 240 + (blues[1] - blues[0]) * scale, b.y + 250)).toBe('blue');
 });
+
+test('Bring to front and Send to back change which stroke is on top, are saved, and undo', async ({ page }) => {
+  const { cdp, b } = await freeBoard(page);
+  const order = () => page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('lb-local-strokes-'))!;
+    return (JSON.parse(localStorage[k]) as { color: string; created_at: string; id: string }[])
+      .sort((p, q) => Date.parse(p.created_at) - Date.parse(q.created_at) || (p.id < q.id ? -1 : 1))
+      .map((s) => s.color);
+  });
+  await page.getByRole('button', { name: 'Color #2563eb' }).click();
+  await drag(cdp, b.x + 200, b.y + 100, b.x + 200, b.y + 400);
+  await page.getByRole('button', { name: 'Color #dc2626' }).click();
+  await drag(cdp, b.x + 100, b.y + 250, b.x + 300, b.y + 250);
+  await expectStrokes(page, 2);
+  expect(await order()).toEqual(['#2563eb', '#dc2626']);
+
+  await page.keyboard.press('v');
+  await send(cdp, 'touchStart', [tp(b.x + 200, b.y + 150, PEN, 4)]); // the blue line only
+  await send(cdp, 'touchEnd', []);
+  const bar = page.locator('.select-bar');
+  await bar.getByRole('button', { name: 'Bring to front' }).click();
+  await expect.poll(order).toEqual(['#dc2626', '#2563eb']);
+  await bar.getByRole('button', { name: 'Send to back' }).click();
+  await expect.poll(order).toEqual(['#2563eb', '#dc2626']);
+  await bar.getByRole('button', { name: 'Bring to front' }).click();
+  await expect.poll(order).toEqual(['#dc2626', '#2563eb']);
+  await page.getByRole('button', { name: /^Undo/ }).click();
+  await expect.poll(order).toEqual(['#2563eb', '#dc2626']);
+});

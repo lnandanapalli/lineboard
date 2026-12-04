@@ -415,3 +415,37 @@ test('Clear page erases everything after asking; it is one undo step and the pag
   await clear.click();
   await expect(dlg).toHaveCount(0);
 });
+
+test('deleting a note’s history removes all its versions (named ones too) after asking; the note and other notes’ history stay', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  await draw(cdp, geo, 50);
+  await newNote(page, 'Other');
+  await draw(cdp, geo, 50);
+  await openNote(page, 'Other'); // keeps it open; leaving the first note saved its version
+  await expect.poll(async () => new Set((await localVersions(page)).map((v) => v.note_id)).size).toBe(2);
+  const other = (await notes(page)).find((n) => n.title === 'Other')!;
+  await page.getByRole('button', { name: 'Version history' }).click();
+  await panel(page).getByRole('button', { name: 'Name current version' }).click();
+  await page.locator('dialog[open] .dlg-input').fill('Keep me?');
+  await page.locator('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(panel(page).getByRole('option', { name: /Keep me\?/ })).toBeVisible();
+  const mine = () => localVersions(page).then((vs) => vs.filter((v) => v.note_id === other.id).length);
+  const theirs = () => localVersions(page).then((vs) => vs.filter((v) => v.note_id !== other.id).length);
+  expect(await mine()).toBeGreaterThan(0);
+  const elsewhere = await theirs();
+
+  // Cancelling changes nothing.
+  await panel(page).getByRole('option', { name: /Current/ }).click();
+  await panel(page).getByRole('button', { name: 'Delete history' }).click();
+  await expect(page.locator('dialog[open]')).toContainText('named ones too');
+  await page.locator('dialog[open]').getByRole('button', { name: 'Cancel' }).click();
+  expect(await mine()).toBeGreaterThan(0);
+
+  await panel(page).getByRole('button', { name: 'Delete history' }).click();
+  await page.locator('dialog[open]').getByRole('button', { name: 'Delete history' }).click();
+  await expect.poll(mine).toBe(0);
+  await expect(panel(page).getByRole('option')).toHaveCount(1); // only the note as it is now
+  await expect(panel(page).getByRole('button', { name: 'Delete history' })).toHaveCount(0);
+  expect(await theirs()).toBe(elsewhere);
+  expect((await notes(page)).find((n) => n.id === other.id)!.strokes.length).toBe(1);
+});
