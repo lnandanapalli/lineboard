@@ -170,7 +170,7 @@ export function boot() {
         console.warn('Could not check encryption state', e); // offline: the server still refuses plaintext if encryption is on
       }
       if (vault.needsKey && !(await vault.restore())) {
-        await new Promise<void>((done) => showScreen({ kind: 'unlock', o: { vault, store, email, signOut }, done }));
+        await new Promise<void>((done) => showScreen({ kind: 'unlock', o: { vault, store, email, signOut, account }, done }));
         if (current !== uid) return false;
       }
       if (vault.state === 'encrypting' || vault.state === 'decrypting') {

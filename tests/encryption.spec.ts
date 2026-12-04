@@ -144,7 +144,17 @@ test('a device that lost both secrets can start over with an empty account', asy
   db.images ??= new Map();
   db.images.set(`${USER_ID}/lost-picture`, { body: Buffer.from('sealed'), type: 'application/octet-stream' });
   await other.getByLabel('Type DELETE to confirm').fill('DELETE');
+  // Like deleting the account, it needs the account password: a device left signed in is not enough.
   await other.getByRole('button', { name: 'Delete my notes and start over' }).click();
+  const confirm = other.locator('dialog.confirm-dialog');
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toBeHidden();
+  expect(db.keys).not.toBeNull();
+  expect(db.notes.length).toBeGreaterThan(0);
+  await other.getByRole('button', { name: 'Delete my notes and start over' }).click();
+  await confirm.locator('input[type=password]').fill('secret123');
+  await confirm.getByRole('button', { name: 'Confirm' }).click();
   await expect(other.locator('.canvas-area canvas.live')).toBeVisible();
   expect(db.keys).toBeNull();
   expect([...db.images.keys()]).toEqual([]);

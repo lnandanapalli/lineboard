@@ -2459,45 +2459,90 @@ export class Board {
   private drawMargin() {
     if (this.free) {
       this.margin.replaceChildren(); // hidden in free mode
+      this.stripBtns.clear();
       return;
     }
     if (this.split) {
+      this.stripBtns.clear();
+      // The two panes and the divider's grip are made once and then only updated.
+      let parts = this.splitParts;
+      if (!parts || parts.top.parentElement !== this.margin) {
+        parts = this.splitParts = { top: document.createElement('div'), bottom: document.createElement('div'), grip: document.createElement('div') };
+        parts.grip.innerHTML = GRIP_SVG;
+        this.margin.replaceChildren(parts.top, parts.bottom, parts.grip);
+      }
       const d = this.dividerY;
-      const pane = (which: 'top' | 'bottom', top: number, height: number) => {
+      const pane = (el: HTMLElement, which: 'top' | 'bottom', top: number, height: number) => {
         const on = this.panes[which];
-        const el = document.createElement('div');
-        el.className = 'strip-btn split-pane' + (on ? ' on' : '');
-        el.style.top = top + 'px';
-        el.style.height = height + 'px';
-        el.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
-        el.setAttribute('aria-label', `${on ? 'Lock' : 'Unlock'} ${which} pane`);
-        return el;
+        if (el.dataset.on !== String(on)) {
+          el.dataset.on = String(on);
+          el.className = 'strip-btn split-pane' + (on ? ' on' : '');
+          el.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
+          el.setAttribute('aria-label', `${on ? 'Lock' : 'Unlock'} ${which} pane`);
+        }
+        setPx(el, 'top', top);
+        setPx(el, 'height', height);
       };
-      const grip = document.createElement('div');
-      grip.className = 'split-grip' + (this.dividerArmed ? ' armed' : '');
-      grip.style.top = d - SPLIT_GRIP / 2 + 'px';
-      grip.style.height = SPLIT_GRIP + 'px';
-      grip.innerHTML = GRIP_SVG;
-      grip.setAttribute('aria-label', this.dividerArmed ? 'Divider ready: drag in the margin to move it' : 'Divider: tap, then drag to move');
-      this.margin.replaceChildren(pane('top', 0, d), pane('bottom', d, this.viewH - d), grip);
+      pane(parts.top, 'top', 0, d);
+      pane(parts.bottom, 'bottom', d, this.viewH - d);
+      const grip = parts.grip;
+      const cls = 'split-grip' + (this.dividerArmed ? ' armed' : '');
+      if (grip.className !== cls) {
+        grip.className = cls;
+        grip.setAttribute('aria-label', this.dividerArmed ? 'Divider ready: drag in the margin to move it' : 'Divider: tap, then drag to move');
+      }
+      setPx(grip, 'top', d - SPLIT_GRIP / 2);
+      setPx(grip, 'height', SPLIT_GRIP);
       return;
     }
+    this.splitParts = null;
+    // Called on every scroll frame: the buttons already shown are kept and only moved, and only the
+    // ones that scroll into view are made (rebuilding them all each frame made scrolling heavy).
     const H = this.settings.stripHeight;
     const s = this.scale;
     const [first, last] = this.visibleStrips();
-    const frag = document.createDocumentFragment();
-    for (let i = first; i <= last; i++) {
-      const d = document.createElement('div');
-      const on = this.unlocked.has(i);
-      d.className = 'strip-btn' + (on ? ' on' : '');
-      d.style.top = (i * H - this.scrollY) * s + 'px';
-      d.style.height = H * s + 'px';
-      d.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
-      d.setAttribute('aria-label', (on ? 'Lock' : 'Unlock') + ' strip ' + (i + 1));
-      frag.append(d);
+    const btns = this.stripBtns;
+    // Coming back from split or free mode, the margin holds other things.
+    if (btns.size === 0 || this.margin.firstElementChild?.classList.contains('split-pane')) {
+      this.margin.replaceChildren();
+      btns.clear();
     }
-    this.margin.replaceChildren(frag);
+    for (const [i, el] of btns) {
+      if (i < first || i > last) {
+        el.remove();
+        btns.delete(i);
+      }
+    }
+    for (let i = first; i <= last; i++) {
+      let el = btns.get(i);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.on = '';
+        btns.set(i, el);
+        this.margin.append(el);
+      }
+      const on = this.unlocked.has(i);
+      if (el.dataset.on !== String(on)) {
+        el.dataset.on = String(on);
+        el.className = 'strip-btn' + (on ? ' on' : '');
+        el.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
+        el.setAttribute('aria-label', (on ? 'Lock' : 'Unlock') + ' strip ' + (i + 1));
+      }
+      setPx(el, 'top', (i * H - this.scrollY) * s);
+      setPx(el, 'height', H * s);
+    }
   }
+
+  /** The strip lock buttons shown in the margin, by strip number. */
+  private stripBtns = new Map<number, HTMLElement>();
+  /** Split mode's margin: the two pane buttons and the divider's grip. */
+  private splitParts: { top: HTMLElement; bottom: HTMLElement; grip: HTMLElement } | null = null;
+}
+
+/** Set a size in pixels only when it changed (writing the same value still costs a style update). */
+function setPx(el: HTMLElement, prop: 'top' | 'height', v: number) {
+  const px = v + 'px';
+  if (el.style[prop] !== px) el.style[prop] = px;
 }
 
 const REDUCED_MOTION = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
