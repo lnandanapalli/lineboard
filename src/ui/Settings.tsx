@@ -17,7 +17,7 @@ import { orientation } from '../orientation';
 import { MAX_NAME, type Profile } from '../profile';
 import { setTheme, themeChoice, type ThemeChoice } from '../theme';
 import { IMAGE_TYPES } from '../images';
-import { InfoButton } from './overlays';
+import { ChoiceList, InfoButton } from './overlays';
 import { Svg } from './Icon';
 import { Card } from './Card';
 import { Avatar } from './Avatar';
@@ -316,6 +316,8 @@ function ProfileCard({ host }: { host: SettingsHost }) {
               hidden
               onChange={(e) => {
                 const f = e.target.files?.[0];
+                // Cleared, so picking the same file again (after removing it, say) still counts as a change.
+                e.target.value = '';
                 if (f) void run('pick', () => host.changeProfile({ picture: f }));
               }}
             />
@@ -499,9 +501,14 @@ function TrashList({ host, refresh }: { host: SettingsHost; refresh: () => void 
         disabled={restoring === id}
         onClick={async () => {
           setRestoring(id);
-          await host.restoreTrashed(kind, id);
-          setRestoring(null);
-          refresh();
+          try {
+            await host.restoreTrashed(kind, id);
+          } catch (e) {
+            toast('Restore failed: ' + (e as Error).message, 'error');
+          } finally {
+            setRestoring(null);
+            refresh();
+          }
         }}
       >
         {kind === 'note' ? 'Restore…' : 'Restore'}
@@ -568,9 +575,14 @@ function ArchivedList({ host, refresh }: { host: SettingsHost; refresh: () => vo
         disabled={restoring === id}
         onClick={async () => {
           setRestoring(id);
-          await host.unarchive(kind, id);
-          setRestoring(null);
-          refresh();
+          try {
+            await host.unarchive(kind, id);
+          } catch (e) {
+            toast('Restore failed: ' + (e as Error).message, 'error');
+          } finally {
+            setRestoring(null);
+            refresh();
+          }
         }}
       >
         Restore
@@ -642,19 +654,20 @@ function WritingPane({ host }: { host: SettingsHost }) {
           label="Theme"
           help="Light or dark, or follow this device’s setting. In dark mode the page is dark too, and ink is shown in lighter colours so it stays readable; your notes, exports and PDFs keep their real colours. Saved on this device."
         >
-          <select
-            className="dlg-input"
-            aria-label="Theme"
+          <ChoiceList
+            row
+            label="Theme"
             value={theme}
-            onChange={(e) => {
-              setTheme(e.target.value as ThemeChoice);
-              setThemeState(e.target.value as ThemeChoice);
+            options={[
+              { value: 'system', label: 'Same as this device' },
+              { value: 'light', label: 'Light' },
+              { value: 'dark', label: 'Dark' },
+            ]}
+            onChange={(v) => {
+              setTheme(v);
+              setThemeState(v);
             }}
-          >
-            <option value="system">Same as this device</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
+          />
         </Row>
       </Card>
       <Card title="Strips">
@@ -665,21 +678,33 @@ function WritingPane({ host }: { host: SettingsHost }) {
           </div>
         </Row>
         <Row label="Lock icons on the">
-          <select aria-label="Lock icons on the" value={s.marginSide} onChange={(e) => change(() => (s.marginSide = e.target.value as 'left' | 'right'))}>
-            <option value="left">Left (right-handed)</option>
-            <option value="right">Right (left-handed)</option>
-          </select>
+          <ChoiceList
+            row
+            label="Lock icons on the"
+            value={s.marginSide}
+            options={[
+              { value: 'left', label: 'Left (right-handed)' },
+              { value: 'right', label: 'Right (left-handed)' },
+            ]}
+            onChange={(v) => change(() => (s.marginSide = v))}
+          />
         </Row>
         <Toggle label="Ruled lines" help="Show a line between strips." on={s.showLines} set={(on) => change(() => (s.showLines = on))} />
       </Card>
       <Card title="Free whiteboard">
         <Row label="Paper" help="The background of the free whiteboard (Mode menu → Free whiteboard).">
-          <select aria-label="Free whiteboard paper" value={s.paper} onChange={(e) => change(() => (s.paper = e.target.value as Paper))}>
-            <option value="plain">Plain</option>
-            <option value="lines">Lined</option>
-            <option value="grid">Grid</option>
-            <option value="dots">Dots</option>
-          </select>
+          <ChoiceList<Paper>
+            row
+            label="Free whiteboard paper"
+            value={s.paper}
+            options={[
+              { value: 'plain', label: 'Plain' },
+              { value: 'lines', label: 'Lined' },
+              { value: 'grid', label: 'Grid' },
+              { value: 'dots', label: 'Dots' },
+            ]}
+            onChange={(v) => change(() => (s.paper = v))}
+          />
         </Row>
       </Card>
       <Card title="Ink">

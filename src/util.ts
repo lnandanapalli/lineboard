@@ -24,13 +24,21 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 
 export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
   let t: ReturnType<typeof setTimeout> | undefined;
+  let waiting: A | null = null;
   const d = (...a: A) => {
     clearTimeout(t);
-    t = setTimeout(() => fn(...a), ms);
+    waiting = a;
+    t = setTimeout(() => {
+      waiting = null;
+      fn(...a);
+    }, ms);
   };
-  d.flush = (...a: A) => {
+  /** Run a call still waiting now (nothing if none is). */
+  d.flush = () => {
     clearTimeout(t);
-    fn(...a);
+    const a = waiting;
+    waiting = null;
+    if (a) fn(...a);
   };
   return d;
 }
@@ -42,6 +50,12 @@ export function lsGet<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/** A list kept in localStorage: anything else there (damaged, or edited by hand) reads as empty. */
+export function lsList<T>(key: string): T[] {
+  const v = lsGet<unknown>(key, []);
+  return Array.isArray(v) ? (v.filter((x) => x && typeof x === 'object') as T[]) : [];
 }
 
 /** Save to localStorage; false when it could not be kept (storage full or unavailable). */
@@ -60,4 +74,10 @@ export function lsDel(key: string) {
   } catch {
     /* unavailable */
   }
+}
+
+/** The first `n` UTF-16 units of `s`, without leaving half of a character (an emoji, say) at the end. */
+export function cutUnits(s: string, n: number): string {
+  const t = s.slice(0, n);
+  return /[\ud800-\udbff]$/.test(t) ? t.slice(0, -1) : t;
 }

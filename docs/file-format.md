@@ -85,7 +85,7 @@ What `points` means depends on the tool:
   - Shapes are pen strokes that trace their outline.
   - `dash` (`"dashed"` or `"dotted"`) draws them dashed or dotted.
   - A repeated point marks a sharp corner.
-- **`text`**: one point, the top-left corner of the box.
+- **`text`**: one point, the top-left corner of the box, or two points: the top-left and top-right corners of a box with a fixed width, inside which the text wraps. With one point the box is as wide as its longest line and wraps at the page's right edge.
   - `text` holds the text, with lines separated by `\n`.
   - `font` is optional: `{ "family": "serif" | "mono" | "hand", "bold": true, "italic": true, "underline": true, "align": "center" | "right" }`. Missing keys mean sans, regular and left-aligned.
 - **`image`**: two points, the top-left and bottom-right corners.

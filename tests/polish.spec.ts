@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { attachBoard, drag, PEN, send, setup, stripY, tp } from './helpers';
+import { attachBoard, drag, PEN, send, setup, stripY, tp, pickCustomColour } from './helpers';
 import { mockSupabase } from './mockSupabase';
 
 /** Small fixes: the title field, the mode menu, colour choice, tool cursors, the sidebar. */
@@ -131,9 +131,9 @@ test('signed in, the sidebar does not show the email address', async ({ page }) 
 
 test('the check on a custom colour reads the whole colour (dark on bright green, light on dark green)', async ({ page }) => {
   await setup(page);
-  await page.locator('.color-input').fill('#00ff00');
+  await pickCustomColour(page, '#00ff00');
   await expect(page.locator('.swatch[aria-pressed=true] svg')).toHaveCSS('color', 'rgb(17, 24, 39)');
-  await page.locator('.color-input').fill('#004000');
+  await pickCustomColour(page, '#004000');
   await expect(page.locator('.swatch[aria-pressed=true] svg')).toHaveCSS('color', 'rgb(255, 255, 255)');
 });
 
@@ -195,4 +195,39 @@ test('toolbar menus open just under their buttons', async ({ page }) => {
   };
   await check(page.locator('.mode-btn'), 'Mode');
   await check(page.getByRole('button', { name: 'Select options' }), 'Select');
+});
+
+test('choices and colours use the app’s own controls, never the browser’s system popups', async ({ page }) => {
+  await setup(page);
+  /** Elements whose menu or picker the browser draws itself (on Android, old-style system dialogs). */
+  const native = () => page.locator('select, input[type=color], input[type=date], input[type=time]').count();
+  expect(await native()).toBe(0);
+
+  // Share: the format is chosen in the dialog itself; arrow keys move the choice.
+  await page.getByRole('button', { name: 'Share or export', exact: true }).click();
+  await page.getByRole('button', { name: /^Share…/ }).click();
+  const formats = page.locator('dialog[open]').getByRole('radiogroup');
+  await expect(formats.getByRole('radio', { name: 'PDF' })).toHaveAttribute('aria-checked', 'true');
+  expect(await native()).toBe(0);
+  await formats.getByRole('radio', { name: 'PDF' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(formats.getByRole('radio', { name: 'Picture (.png)' })).toHaveAttribute('aria-checked', 'true');
+  await expect(formats.getByRole('radio', { name: 'Picture (.png)' })).toBeFocused();
+  await page.locator('dialog[open]').getByRole('button', { name: 'Cancel' }).click();
+
+  // Every settings section.
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  for (const tab of await page.locator('.settings-tab').all()) {
+    await tab.click();
+    expect(await native()).toBe(0);
+  }
+  await page.keyboard.press('Escape');
+
+  // Custom colour: a grid drawn by the app.
+  await page.getByRole('button', { name: 'Custom colour' }).click();
+  const cell = page.locator('.color-cell').nth(5);
+  const picked = (await cell.getAttribute('title'))!;
+  await cell.click();
+  await expect(page.locator('.swatch.active')).toHaveAttribute('title', picked);
+  await expect(page.locator('.color-picker')).toHaveCount(0);
 });

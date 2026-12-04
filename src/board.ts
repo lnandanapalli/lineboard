@@ -1,5 +1,5 @@
 import type { Settings, Stroke, Tool } from './types';
-import { uuid } from './util';
+import { cutUnits, uuid } from './util';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
@@ -70,6 +70,8 @@ interface Cached {
   path: Path2D | null;
   /** Dashed strokes: the outline split at its corners, each piece with its length. */
   pieces?: { path: Path2D; len: number }[];
+  /** Text boxes: the lines as shown (wrapped). */
+  lines?: string[];
 }
 
 interface ActiveInput {
@@ -123,6 +125,20 @@ function crossesOutline(line: number[], poly: number[]): boolean {
   return false;
 }
 
+/**
+ * Can this stroke be drawn? Strokes come from storage, other devices and older versions of the app;
+ * one damaged row (no points, an odd count, NaN) must not stop the rest of the note from showing.
+ */
+function drawable(s: Stroke | null | undefined): s is Stroke {
+  if (!s || typeof s !== 'object' || !['pen', 'highlighter', 'text', 'image'].includes(s.tool)) return false;
+  const p = s.points;
+  if (!Array.isArray(p) || p.length < 3 || p.length % 3 || !p.every(Number.isFinite)) return false;
+  if (!(Number.isFinite(s.width) && s.width > 0)) return false;
+  if (s.tool === 'image') return p.length === 6;
+  if (s.tool === 'text') return (p.length === 3 || p.length === 6) && (s.text == null || typeof s.text === 'string');
+  return true;
+}
+
 /** A copy of a stroke scaled by f about (ax, ay). Text grows with it; ink keeps its pen width. */
 function scaled(s: Stroke, ax: number, ay: number, f: number): Stroke {
   const p = s.points.slice();
@@ -135,6 +151,20 @@ function scaled(s: Stroke, ax: number, ay: number, f: number): Stroke {
 }
 
 /** A copy of a stroke moved by (dx, dy); `id` defaults to the same one. */
+/**
+ * Which stroke is drawn first (further back): the older one, as stored strokes are loaded. Moving,
+ * resizing or restyling keeps a stroke's age, so it keeps its place in the stack (like other
+ * whiteboards, where only "bring to front" changes it); new strokes and copies are on top.
+ * Times are compared as instants: the server may write the same time in another form.
+ */
+function strokeTime(s: Stroke): number {
+  const t = Date.parse(s.created_at ?? '');
+  return Number.isFinite(t) ? t : 0;
+}
+function stackOrder(a: Stroke, b: Stroke): number {
+  return strokeTime(a) - strokeTime(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 function moved(s: Stroke, dx: number, dy: number, id = s.id): Stroke {
   const p = s.points.slice();
   // Every kind keeps x, y, p triples (text: its corner; pictures: two corners), so one loop moves all.
@@ -169,14 +199,130 @@ export const TEXT_LINE = 1.25;
 /** Longest text box the database accepts (strokes.text check in supabase/schema.sql). */
 export const MAX_TEXT = 10000;
 let measureCtx: CanvasRenderingContext2D | null = null;
-/** Width and height (page units) of a text box. */
-function textBox(text: string, size: number, style?: TextStyle) {
+/** Narrowest a text box can be made (page units, at its font size). */
+export const textMinWidth = (size: number) => Math.max(20, size * 1.5);
+/**
+ * A text box's fixed width, when it has one: its points are then [x, y, 0, x + width, y, 0].
+ * Without one ([x, y, 0]) the box is as wide as its longest line, wrapping at the page's right edge.
+ */
+export function textWrap(s: Pick<Stroke, 'points' | 'width'>): number | null {
+  const p = s.points;
+  if (p.length < 6) return null;
+  const w = p[3] - p[0];
+  return Number.isFinite(w) && w > 0 ? Math.max(textMinWidth(s.width), w) : null;
+}
+/** A text box's points: its corner, and (fixed width) the top-right corner. */
+function textPoints(x: number, y: number, wrap: number | null): number[] {
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  return wrap == null ? [r1(x), r1(y), 0] : [r1(x), r1(y), 0, r1(x + wrap), r1(y), 0];
+}
+/** Where a box without a fixed width wraps: at the page's right edge (never narrower than the minimum). */
+const autoWrap = (x: number, size: number) => Math.max(textMinWidth(size) * 2, PAGE_W - x - size * 0.4);
+
+/** Split one line of text so that no piece is wider than maxW: at spaces, else (one long word) between characters. */
+function wrapLine(ctx: CanvasRenderingContext2D, line: string, maxW: number): string[] {
+  const width = (t: string) => ctx.measureText(t).width;
+  if (width(line) <= maxW) return [line];
+  const out: string[] = [];
+  let cur = '';
+  // A word and the spaces after it: spaces hang at the end of a line, as in the browser.
+  for (const tok of line.match(/\s+|\S+\s*/g) ?? []) {
+    if (cur && width((cur + tok).trimEnd()) > maxW) {
+      out.push(cur.trimEnd());
+      cur = '';
+    }
+    if (!cur && width(tok.trimEnd()) > maxW) {
+      // Too long for a line by itself (a link, a long number): break it between characters.
+      let piece = '';
+      for (const ch of Array.from(tok)) {
+        if (piece && /\S/.test(ch) && width(piece + ch) > maxW) {
+          out.push(piece);
+          piece = '';
+        }
+        piece += ch;
+      }
+      cur = piece;
+      continue;
+    }
+    cur += tok;
+  }
+  out.push(cur.trimEnd());
+  return out;
+}
+
+let mirror: HTMLDivElement | null = null;
+/**
+ * Break one line where the browser breaks it in the text box being typed (its own rules: after
+ * spaces, hyphens, question marks..., and anywhere in a word too long for a line), so the page shows
+ * the same lines as the editor. Null when the browser cannot lay it out (then wrapLine decides).
+ */
+function browserWrap(line: string, size: number, style: TextStyle | undefined, maxW: number): string[] | null {
+  if (!document.body) return null;
+  if (!mirror) {
+    mirror = document.createElement('div');
+    mirror.setAttribute('aria-hidden', 'true');
+    Object.assign(mirror.style, {
+      position: 'absolute', left: '-100000px', top: '0', visibility: 'hidden', pointerEvents: 'none',
+      whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'normal', padding: '0', border: '0',
+      boxSizing: 'content-box', letterSpacing: 'normal', textTransform: 'none',
+    });
+    document.body.append(mirror);
+  }
+  Object.assign(mirror.style, { font: fontCss(style, size), lineHeight: String(TEXT_LINE), width: `${maxW}px` });
+  mirror.textContent = line;
+  const node = mirror.firstChild;
+  if (!node) return null;
+  const range = document.createRange();
+  const out: string[] = [];
+  let start = 0;
+  let top: number | null = null;
+  for (let i = 0; i < line.length; ) {
+    const n = line.codePointAt(i)! > 0xffff ? 2 : 1;
+    range.setStart(node, i);
+    range.setEnd(node, i + n);
+    const r = range.getClientRects()[0];
+    if (r && r.width + r.height > 0) {
+      if (top != null && r.top > top + size * 0.5) {
+        out.push(line.slice(start, i).trimEnd());
+        start = i;
+      }
+      top = r.top;
+    }
+    i += n;
+  }
+  mirror.textContent = '';
+  if (top == null) return null;
+  out.push(line.slice(start).trimEnd());
+  return out;
+}
+
+/**
+ * The lines of a text box as shown, and its size (page units). The box is `wrap` wide when it has a
+ * fixed width; otherwise as wide as its longest line, up to the page's right edge, where it wraps.
+ */
+let lastLayout: { key: string; out: ReturnType<typeof layoutUncached> } | null = null;
+/** layoutText for the box being typed is asked for on every frame: remember the last answer. */
+function layoutText(text: string, size: number, style: TextStyle | undefined, x: number, wrap: number | null) {
+  const key = JSON.stringify([text, size, cleanStyle(style), x, wrap]);
+  if (lastLayout?.key !== key) lastLayout = { key, out: layoutUncached(text, size, style, x, wrap) };
+  return lastLayout.out;
+}
+function layoutUncached(text: string, size: number, style: TextStyle | undefined, x: number, wrap: number | null) {
   measureCtx ??= document.createElement('canvas').getContext('2d')!;
   measureCtx.font = fontCss(style, size);
-  const lines = text.split('\n');
+  const limit = wrap ?? autoWrap(x, size);
+  const lines: string[] = [];
+  let wrapped = false;
+  for (const l of text.split('\n')) {
+    const parts = measureCtx.measureText(l).width <= limit ? [l] : (browserWrap(l, size, style, limit) ?? wrapLine(measureCtx, l, limit));
+    if (parts.length > 1) wrapped = true;
+    lines.push(...parts);
+  }
   let w = 0;
   for (const l of lines) w = Math.max(w, measureCtx.measureText(l).width);
-  return { w: Math.max(w, size * 0.3), h: lines.length * size * TEXT_LINE };
+  // A wrapped box is exactly as wide as its limit, so the editor wraps where the page does.
+  if (wrap != null || wrapped) w = limit;
+  return { lines, w: Math.max(w, size * 0.3), h: lines.length * size * TEXT_LINE, wrapped: wrap != null || wrapped };
 }
 
 const GRIP_SVG =
@@ -254,7 +400,18 @@ export class Board {
   private selection = new Set<Cached>();
   private selectBar: HTMLElement | null = null;
   /** Text box being typed (new, or editing an existing one). */
-  private editor: { el: HTMLTextAreaElement; frame: HTMLElement; x: number; y: number; size: number; color: string; style: TextStyle; original: Cached | null } | null = null;
+  private editor: {
+    el: HTMLTextAreaElement;
+    frame: HTMLElement;
+    x: number;
+    y: number;
+    size: number;
+    color: string;
+    style: TextStyle;
+    /** The box's fixed width (page units), or null: as wide as its text, wrapping at the page edge. */
+    wrap: number | null;
+    original: Cached | null;
+  } | null = null;
   /** Text formatting controls, shown while typing or when only text boxes are selected. */
   private textBar: ReturnType<typeof createTextBar> | null = null;
 
@@ -295,9 +452,19 @@ export class Board {
     this.applyMarginSide();
     this.bindInput();
     // Text measured while its font was still loading is measured again once it arrives.
-    document.fonts?.addEventListener?.('loadingdone', () => this.remeasureText());
-    new ResizeObserver(() => this.resize()).observe(this.area);
+    document.fonts?.addEventListener?.('loadingdone', this.onFonts);
+    this.resizer.observe(this.area);
     this.resize();
+  }
+
+  private onFonts = () => this.remeasureText();
+  private resizer = new ResizeObserver(() => this.resize());
+
+  /** The app is going away (signed out, locked): let go of what outlives the page's elements. */
+  destroy() {
+    document.fonts?.removeEventListener?.('loadingdone', this.onFonts);
+    this.resizer.disconnect();
+    this.dropImages([]);
   }
 
   // ----------------------------- public API -----------------------------
@@ -314,11 +481,14 @@ export class Board {
       this.pending.clear();
       this.updateBusy();
     }
+    if (!sameNote) this.dropImages(strokes);
     this.noteId = noteId;
     this.area.dataset.note = noteId; // which note the board shows (tests wait for it)
     this.strokes = [];
     this.byId.clear();
-    for (const s of strokes) this.cache(s);
+    // In stacking order, whatever order storage handed them over in (this device's storage keeps
+    // a changed stroke at the end of its list).
+    for (const s of [...strokes].sort(stackOrder)) if (drawable(s)) this.cache(s);
     if (sameNote) {
       // Keep the place on the page, and point an edit at the freshly loaded copy of its text box.
       const ed = this.editor!;
@@ -338,7 +508,7 @@ export class Board {
 
   /** Re-add strokes (undo of erase / redo of add). */
   addStrokes(strokes: Stroke[]) {
-    for (const s of strokes) if (!this.byId.has(s.id)) this.cache(s);
+    for (const s of strokes) if (drawable(s) && !this.byId.has(s.id)) this.cache(s);
     this.invalidate('ink', 'bg', 'margin');
   }
 
@@ -453,7 +623,7 @@ export class Board {
     this.cancelActive();
     this.eraserCursor = null;
     // Gone ink first, so what is there now is drawn over it.
-    const order = [...strokes].sort((a, b) => Number(b.mark === 'removed') - Number(a.mark === 'removed'));
+    const order = strokes.filter(({ s }) => drawable(s)).sort((a, b) => Number(b.mark === 'removed') - Number(a.mark === 'removed'));
     this.preview = { items: order.map(({ s, mark }) => ({ c: this.measure(s), mark })), drag: null };
     this.el.classList.add('previewing');
     this.invalidate('bg', 'ink', 'live', 'margin');
@@ -507,9 +677,16 @@ export class Board {
 
   private cache(s: Stroke): Cached {
     const c = this.measure(s);
-    this.strokes.push(c);
-    this.byId.set(s.id, c);
+    this.place(c);
     return c;
+  }
+
+  /** Put a stroke into the stack at its place by age (usually the top: new strokes are the newest). */
+  private place(c: Cached) {
+    let i = this.strokes.length;
+    while (i > 0 && stackOrder(c.s, this.strokes[i - 1].s) < 0) i--;
+    this.strokes.splice(i, 0, c);
+    this.byId.set(c.s.id, c);
   }
 
   /** A stroke's bounds and drawing data. */
@@ -522,8 +699,8 @@ export class Board {
       // A bundled font (handwriting) may still be loading: measure again once it is in.
       const font = fontCss(s.font, s.width);
       if (s.font?.family && typeof document.fonts?.check === 'function' && !document.fonts.check(font)) void document.fonts.load(font).then(() => this.remeasureText(), () => {});
-      const b = textBox(s.text ?? '', s.width, s.font);
-      return { s, minX: s.points[0], minY: s.points[1], maxX: s.points[0] + b.w, maxY: s.points[1] + b.h, variable: false, path: null };
+      const b = layoutText(s.text ?? '', s.width, s.font, s.points[0], textWrap(s));
+      return { s, minX: s.points[0], minY: s.points[1], maxX: s.points[0] + b.w, maxY: s.points[1] + b.h, variable: false, path: null, lines: b.lines };
     }
     const p = s.points;
     let minX = Infinity,
@@ -1221,7 +1398,6 @@ export class Board {
     el.className = 'text-editor';
     el.setAttribute('aria-label', 'Text');
     el.spellcheck = true;
-    el.wrap = 'off';
     el.maxLength = MAX_TEXT;
     el.value = original?.s.text ?? '';
     // A frame around the box: dragging it moves the box without leaving the text.
@@ -1232,9 +1408,20 @@ export class Board {
     frame.setAttribute('role', 'button');
     frame.setAttribute('aria-label', 'Move text box');
     frame.addEventListener('click', (e) => e.preventDefault());
+    // Its left and right edges set the box's width (the text wraps inside it); a double click
+    // makes it fit its text again.
+    for (const side of ['l', 'r'] as const) {
+      const h = document.createElement('div');
+      h.className = `text-resize ${side}`;
+      h.title = 'Drag to change the width (double-click: fit the text)';
+      h.setAttribute('role', 'button');
+      h.setAttribute('aria-label', side === 'l' ? 'Resize text box from the left' : 'Resize text box from the right');
+      h.dataset.side = side;
+      frame.append(h);
+    }
     this.bindFrameDrag(frame);
     this.area.append(frame, el);
-    this.editor = { el, frame, x, y, size, color, style, original };
+    this.editor = { el, frame, x, y, size, color, style, wrap: original ? textWrap(original.s) : null, original };
     if (original) this.invalidate('ink'); // hide the original while it is being edited
     el.addEventListener('input', () => this.positionEditor());
     el.addEventListener('keydown', (e) => {
@@ -1269,11 +1456,12 @@ export class Board {
     if (!ed) return;
     const s = this.scale;
     const st = ed.style;
-    const b = textBox(ed.el.value || ' ', ed.size, st);
+    const b = layoutText(ed.el.value || ' ', ed.size, st, ed.x, ed.wrap);
     // The text itself is exactly as wide as on the page, so alignment matches. Around it: a margin
     // on both sides, because italic and handwritten letters lean past their measured width (and the
     // box clips whatever is outside it), plus room to type into on the side the text grows towards.
-    const room = ed.size;
+    // A wrapping box needs no room to type into: its text goes onto the next line.
+    const room = b.wrapped ? 0 : ed.size;
     const edge = ed.size * 0.4;
     const k = st.align === 'right' ? 1 : st.align === 'center' ? 0.5 : 0;
     const padL = edge + room * k;
@@ -1289,23 +1477,44 @@ export class Board {
       textAlign: st.align ?? 'left',
       textDecoration: st.underline ? 'underline' : 'none',
       color: this.shownColor(ed.color),
+      // Unwrapped, nothing may wrap (a rounding error would break a line the page keeps whole);
+      // wrapped, the box is exactly the width the page wraps at.
+      whiteSpace: b.wrapped ? 'pre-wrap' : 'pre',
+      overflowWrap: b.wrapped ? 'anywhere' : 'normal',
       width: `${b.w * s}px`,
       height: `${b.h * s}px`,
     });
+    // Should the browser break a line where the page does not, grow rather than hide a line.
+    let hPx = b.h * s;
+    if (ed.el.scrollHeight > ed.el.clientHeight + 1) {
+      hPx = ed.el.scrollHeight;
+      ed.el.style.height = `${hPx}px`;
+    }
     // The frame: a band just outside the box (the box sits on top, so only the band takes presses).
     const band = 16; // finger-sized
     Object.assign(ed.frame.style, {
       left: `${(ed.x - padL - this.scrollX) * s - band}px`,
       top: `${(ed.y - this.scrollY) * s - band}px`,
       width: `${(b.w + padL + padR) * s + band * 2}px`,
-      height: `${b.h * s + band * 2}px`,
+      height: `${hPx + band * 2}px`,
     });
+    ed.frame.dataset.fixed = ed.wrap != null ? 'true' : 'false';
+    // A box reaching the page's edge keeps its right grip on screen.
+    const frameRight = (ed.x - padL - this.scrollX) * s - band + (b.w + padL + padR) * s + band * 2;
+    const grip = ed.frame.querySelector<HTMLElement>('.text-resize.r');
+    if (grip) grip.style.right = `${Math.max(0, frameRight - this.viewW)}px`;
     this.showTextBar({ minX: ed.x, minY: ed.y, maxX: ed.x + b.w, maxY: ed.y + b.h }, { style: st, size: ed.size, color: ed.color }, 0);
   }
 
-  /** Drag the frame of the box being typed to move it (the caret stays in the text). */
+  /**
+   * Drag the frame of the box being typed to move it (the caret stays in the text), or its left or
+   * right edge to set the box's width.
+   */
   private bindFrameDrag(frame: HTMLElement) {
-    let drag: { id: number; x0: number; y0: number; ex: number; ey: number } | null = null;
+    let drag: { id: number; x0: number; y0: number; ex: number; ey: number; side: 'l' | 'r' | null; w0: number } | null = null;
+    // A double tap (or click) on an edge: the box fits its text again. The frame holds the pointer
+    // while it is pressed, so the browser's own dblclick would not reach the edge.
+    let lastEdgeTap = -Infinity;
     frame.addEventListener('pointerdown', (e) => {
       const ed = this.editor;
       if (!ed || drag) return;
@@ -1313,14 +1522,36 @@ export class Board {
       e.stopPropagation();
       frame.setPointerCapture(e.pointerId);
       const p = this.toLogical(e.clientX, e.clientY);
-      drag = { id: e.pointerId, x0: p.x, y0: p.y, ex: ed.x, ey: ed.y };
+      const side = ((e.target as HTMLElement | null)?.dataset?.side ?? null) as 'l' | 'r' | null;
+      if (side && e.timeStamp - lastEdgeTap < 400) {
+        lastEdgeTap = -Infinity;
+        ed.wrap = null;
+        this.positionEditor();
+        return;
+      }
+      lastEdgeTap = side ? e.timeStamp : -Infinity;
+      const w0 = layoutText(ed.el.value || ' ', ed.size, ed.style, ed.x, ed.wrap).w;
+      drag = { id: e.pointerId, x0: p.x, y0: p.y, ex: ed.x, ey: ed.y, side, w0 };
     });
     frame.addEventListener('pointermove', (e) => {
       const ed = this.editor;
       if (!ed || !drag || drag.id !== e.pointerId) return;
       const p = this.toLogical(e.clientX, e.clientY);
-      ed.x = Math.round((drag.ex + p.x - drag.x0) * 10) / 10;
-      ed.y = Math.round((drag.ey + p.y - drag.y0) * 10) / 10;
+      const dx = p.x - drag.x0;
+      const min = textMinWidth(ed.size);
+      const r1 = (v: number) => Math.round(v * 10) / 10;
+      if (drag.side && Math.abs(dx) * this.scale >= 2) lastEdgeTap = -Infinity; // a drag, not a tap
+      if (drag.side === 'r') {
+        ed.wrap = r1(Math.min(PAGE_W, Math.max(min, drag.w0 + dx)));
+      } else if (drag.side === 'l') {
+        // The right edge stays put.
+        const right = drag.ex + drag.w0;
+        ed.x = r1(Math.min(right - min, Math.max(right - PAGE_W, drag.ex + dx)));
+        ed.wrap = r1(right - ed.x);
+      } else {
+        ed.x = r1(drag.ex + dx);
+        ed.y = r1(drag.ey + p.y - drag.y0);
+      }
       this.positionEditor();
     });
     const end = (e: PointerEvent) => {
@@ -1395,11 +1626,13 @@ export class Board {
 
   /** Text boxes measured before their font had loaded: size them again. */
   private remeasureText() {
+    lastLayout = null; // measured with the fallback font
     for (const c of this.strokes) {
       if (c.s.tool !== 'text') continue;
-      const b = textBox(c.s.text ?? '', c.s.width, c.s.font);
+      const b = layoutText(c.s.text ?? '', c.s.width, c.s.font, c.s.points[0], textWrap(c.s));
       c.maxX = c.minX + b.w;
       c.maxY = c.minY + b.h;
+      c.lines = b.lines;
     }
     this.positionEditor();
     this.invalidate('ink', 'live');
@@ -1427,12 +1660,14 @@ export class Board {
     if (!ed) return;
     // The database keeps up to MAX_TEXT characters per box; never send more (it would be refused,
     // and an edit would already have queued the old box's removal).
-    const text = ed.el.value.replace(/\s+$/, '').slice(0, MAX_TEXT);
+    const text = cutUnits(ed.el.value.replace(/\s+$/, ''), MAX_TEXT);
     this.closeEditor();
     const old = ed.original;
     const style = cleanStyle(ed.style);
     const same = (a: TextStyle, b: TextStyle) => JSON.stringify(cleanStyle(a)) === JSON.stringify(cleanStyle(b));
-    const samePlace = old && Math.abs(old.s.points[0] - ed.x) < 0.05 && Math.abs(old.s.points[1] - ed.y) < 0.05;
+    const oldWrap = old ? textWrap(old.s) : null;
+    const sameWrap = oldWrap == null ? ed.wrap == null : ed.wrap != null && Math.abs(oldWrap - ed.wrap) < 0.05;
+    const samePlace = old && sameWrap && Math.abs(old.s.points[0] - ed.x) < 0.05 && Math.abs(old.s.points[1] - ed.y) < 0.05;
     if (old && samePlace && text === old.s.text && ed.size === old.s.width && ed.color === old.s.color && same(style, old.s.font ?? {})) return;
     if (old) {
       this.strokes = this.strokes.filter((c) => c !== old);
@@ -1448,7 +1683,7 @@ export class Board {
       tool: 'text',
       color: ed.color,
       width: ed.size,
-      points: [Math.round(ed.x * 10) / 10, Math.round(ed.y * 10) / 10, 0],
+      points: textPoints(ed.x, ed.y, ed.wrap),
       text,
       ...(isPlain(style) ? {} : { font: style }),
       created_at: old?.s.created_at ?? new Date().toISOString(),
@@ -1654,13 +1889,30 @@ export class Board {
     }
     load(id, s.color)
       .then((blob) => createImageBitmap(blob))
-      .then((bm) => this.images.set(id, bm))
+      .then((bm) => {
+        // Dropped meanwhile (another note opened): not kept.
+        if (this.images.get(id) === 'loading') this.images.set(id, bm);
+        else bm.close();
+      })
       .catch((e) => {
         console.warn('Picture not loaded', e);
-        this.images.set(id, 'error');
+        if (this.images.get(id) === 'loading') this.images.set(id, 'error');
       })
       .finally(() => this.invalidate('ink'));
     return 'loading';
+  }
+
+  /**
+   * Another note opened: let go of the pictures it does not show (decoded pictures are large, and a
+   * session can visit many notes), and try again those that failed to load.
+   */
+  private dropImages(keep: Stroke[]) {
+    const used = new Set(keep.filter((s) => s.tool === 'image' && s.text).map((s) => s.text!));
+    for (const [id, img] of this.images) {
+      if (used.has(id) && img !== 'error') continue;
+      if (img instanceof ImageBitmap) img.close();
+      this.images.delete(id);
+    }
   }
 
   /** Wait for every picture on the page (before exporting). */
@@ -1700,11 +1952,33 @@ export class Board {
 
   duplicateSelection() {
     if (!this.selection.size) return;
-    const copies = [...this.selection].map((c) => moved(c.s, 24, 24, uuid()));
-    for (const s of copies) s.created_at = new Date().toISOString();
+    // Copies go on top, in the same order as their originals (a millisecond apart, so that order holds).
+    const now = Date.now();
+    const copies = [...this.selection]
+      .map((c) => c.s)
+      .sort(stackOrder)
+      .map((s, i) => ({ ...moved(s, 24, 24, uuid()), created_at: new Date(now + i).toISOString() }));
     this.selection = new Set(copies.map((s) => this.cache(s)));
     this.invalidate('ink', 'bg', 'live', 'margin');
     this.cb.onStrokesAdded(copies);
+  }
+
+  /**
+   * Bring the selected strokes in front of everything else, or send them behind it, keeping their
+   * order among themselves. The stack follows each stroke's time, so that time is what changes (and
+   * is saved, so the order holds on other devices and after a reload). Undoable like any change.
+   */
+  restackSelection(where: 'front' | 'back') {
+    if (!this.selection.size) return;
+    const chosen = [...this.selection].map((c) => c.s).sort(stackOrder);
+    const others = this.strokes.filter((c) => !this.selection.has(c));
+    const n = chosen.length;
+    const ends = where === 'front' ? this.strokes.slice(-n) : this.strokes.slice(0, n);
+    if (!others.length || ends.every((c) => this.selection.has(c))) return; // already there
+    const base = where === 'front' ? Math.max(Date.now(), strokeTime(others[others.length - 1].s) + 1) : strokeTime(others[0].s) - n;
+    const after = chosen.map((st, i) => ({ ...st, created_at: new Date(base + i).toISOString() }));
+    this.replaceCached(chosen, after);
+    this.cb.onStrokesReplaced(chosen, after);
   }
 
   /** The Delete / Duplicate bar floats above the selection. */
@@ -1718,22 +1992,33 @@ export class Board {
     if (!this.selectBar) {
       const bar = document.createElement('div');
       bar.className = 'select-bar';
-      const btn = (label: string, fn: () => void) => {
+      const btn = (label: string, fn: () => void, title?: string) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.textContent = label;
+        if (title) {
+          b.title = title;
+          b.setAttribute('aria-label', title);
+        }
         b.addEventListener('pointerdown', (e) => e.stopPropagation());
         b.addEventListener('click', fn);
         return b;
       };
-      bar.append(btn('Duplicate', () => this.duplicateSelection()), btn('Delete', () => this.deleteSelection()));
+      bar.append(
+        btn('To front', () => this.restackSelection('front'), 'Bring to front'),
+        btn('To back', () => this.restackSelection('back'), 'Send to back'),
+        btn('Duplicate', () => this.duplicateSelection()),
+        btn('Delete', () => this.deleteSelection()),
+      );
       this.area.append(bar);
       this.selectBar = bar;
     }
     const s = this.scale;
     const left = ((box.minX + box.maxX) / 2 - this.scrollX) * s;
     const top = (box.minY - this.scrollY) * s;
-    this.selectBar.style.left = `${Math.max(8, Math.min(left, this.viewW - 8))}px`;
+    // Centred over the selection, but all of it on screen (it is wider than a phone's edge margin).
+    const half = this.selectBar.offsetWidth / 2;
+    this.selectBar.style.left = `${Math.max(8 + half, Math.min(left, this.viewW - 8 - half))}px`;
     // Above the selection, or below it when there is no room above (never over what is selected).
     const room = top - 46 >= 8;
     this.selectBar.style.top = `${room ? top - 46 : (box.maxY - this.scrollY) * s + 10}px`;
@@ -1763,10 +2048,7 @@ export class Board {
     this.active = null;
     if (a.kind === 'erase' && a.erased.length) {
       // Palm or cancel during erase: put the strokes back.
-      for (const c of a.erased) {
-        this.strokes.push(c);
-        this.byId.set(c.s.id, c);
-      }
+      for (const c of a.erased) this.place(c);
       this.invalidate('ink');
     }
     this.invalidate('live');
@@ -2061,7 +2343,7 @@ export class Board {
       ctx.strokeStyle = color;
       ctx.font = fontCss(s.font, s.width);
       ctx.textBaseline = 'top';
-      const lines = (s.text ?? '').split('\n');
+      const lines = c.lines ?? (s.text ?? '').split('\n');
       // Centre each line in its line box, matching the textarea's layout.
       const pad = (s.width * (TEXT_LINE - 1)) / 2;
       const boxW = c.maxX - c.minX;
@@ -2183,14 +2465,8 @@ export class Board {
     if (box && a?.scale) {
       // Resizing: draw the selection at its new size (pictures underneath ink, as on the page).
       const { ax, ay, f } = a.scale;
-      const preview = [...this.selection].map((c) => ({ ...c, s: scaled(c.s, ax, ay, f), path: null, pieces: undefined }));
-      for (const pass of [true, false])
-        for (const c of preview) {
-          if ((c.s.tool === 'image') !== pass) continue;
-          const p = c.s.points;
-          if (c.s.tool === 'image') Object.assign(c, { minX: p[0], minY: p[1], maxX: p[3], maxY: p[4] });
-          this.drawStroke(ctx, c);
-        }
+      const preview = [...this.selection].map((c) => this.measure(scaled(c.s, ax, ay, f)));
+      for (const pass of [true, false]) for (const c of preview) if ((c.s.tool === 'image') === pass) this.drawStroke(ctx, c);
       box = { minX: ax + (box.minX - ax) * f, minY: ay + (box.minY - ay) * f, maxX: ax + (box.maxX - ax) * f, maxY: ay + (box.maxY - ay) * f };
     }
     if (box) {
@@ -2236,45 +2512,90 @@ export class Board {
   private drawMargin() {
     if (this.free) {
       this.margin.replaceChildren(); // hidden in free mode
+      this.stripBtns.clear();
       return;
     }
     if (this.split) {
+      this.stripBtns.clear();
+      // The two panes and the divider's grip are made once and then only updated.
+      let parts = this.splitParts;
+      if (!parts || parts.top.parentElement !== this.margin) {
+        parts = this.splitParts = { top: document.createElement('div'), bottom: document.createElement('div'), grip: document.createElement('div') };
+        parts.grip.innerHTML = GRIP_SVG;
+        this.margin.replaceChildren(parts.top, parts.bottom, parts.grip);
+      }
       const d = this.dividerY;
-      const pane = (which: 'top' | 'bottom', top: number, height: number) => {
+      const pane = (el: HTMLElement, which: 'top' | 'bottom', top: number, height: number) => {
         const on = this.panes[which];
-        const el = document.createElement('div');
-        el.className = 'strip-btn split-pane' + (on ? ' on' : '');
-        el.style.top = top + 'px';
-        el.style.height = height + 'px';
-        el.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
-        el.setAttribute('aria-label', `${on ? 'Lock' : 'Unlock'} ${which} pane`);
-        return el;
+        if (el.dataset.on !== String(on)) {
+          el.dataset.on = String(on);
+          el.className = 'strip-btn split-pane' + (on ? ' on' : '');
+          el.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
+          el.setAttribute('aria-label', `${on ? 'Lock' : 'Unlock'} ${which} pane`);
+        }
+        setPx(el, 'top', top);
+        setPx(el, 'height', height);
       };
-      const grip = document.createElement('div');
-      grip.className = 'split-grip' + (this.dividerArmed ? ' armed' : '');
-      grip.style.top = d - SPLIT_GRIP / 2 + 'px';
-      grip.style.height = SPLIT_GRIP + 'px';
-      grip.innerHTML = GRIP_SVG;
-      grip.setAttribute('aria-label', this.dividerArmed ? 'Divider ready: drag in the margin to move it' : 'Divider: tap, then drag to move');
-      this.margin.replaceChildren(pane('top', 0, d), pane('bottom', d, this.viewH - d), grip);
+      pane(parts.top, 'top', 0, d);
+      pane(parts.bottom, 'bottom', d, this.viewH - d);
+      const grip = parts.grip;
+      const cls = 'split-grip' + (this.dividerArmed ? ' armed' : '');
+      if (grip.className !== cls) {
+        grip.className = cls;
+        grip.setAttribute('aria-label', this.dividerArmed ? 'Divider ready: drag in the margin to move it' : 'Divider: tap, then drag to move');
+      }
+      setPx(grip, 'top', d - SPLIT_GRIP / 2);
+      setPx(grip, 'height', SPLIT_GRIP);
       return;
     }
+    this.splitParts = null;
+    // Called on every scroll frame: the buttons already shown are kept and only moved, and only the
+    // ones that scroll into view are made (rebuilding them all each frame made scrolling heavy).
     const H = this.settings.stripHeight;
     const s = this.scale;
     const [first, last] = this.visibleStrips();
-    const frag = document.createDocumentFragment();
-    for (let i = first; i <= last; i++) {
-      const d = document.createElement('div');
-      const on = this.unlocked.has(i);
-      d.className = 'strip-btn' + (on ? ' on' : '');
-      d.style.top = (i * H - this.scrollY) * s + 'px';
-      d.style.height = H * s + 'px';
-      d.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
-      d.setAttribute('aria-label', (on ? 'Lock' : 'Unlock') + ' strip ' + (i + 1));
-      frag.append(d);
+    const btns = this.stripBtns;
+    // Coming back from split or free mode, the margin holds other things.
+    if (btns.size === 0 || this.margin.firstElementChild?.classList.contains('split-pane')) {
+      this.margin.replaceChildren();
+      btns.clear();
     }
-    this.margin.replaceChildren(frag);
+    for (const [i, el] of btns) {
+      if (i < first || i > last) {
+        el.remove();
+        btns.delete(i);
+      }
+    }
+    for (let i = first; i <= last; i++) {
+      let el = btns.get(i);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.on = '';
+        btns.set(i, el);
+        this.margin.append(el);
+      }
+      const on = this.unlocked.has(i);
+      if (el.dataset.on !== String(on)) {
+        el.dataset.on = String(on);
+        el.className = 'strip-btn' + (on ? ' on' : '');
+        el.innerHTML = on ? UNLOCK_SVG : LOCK_SVG;
+        el.setAttribute('aria-label', (on ? 'Lock' : 'Unlock') + ' strip ' + (i + 1));
+      }
+      setPx(el, 'top', (i * H - this.scrollY) * s);
+      setPx(el, 'height', H * s);
+    }
   }
+
+  /** The strip lock buttons shown in the margin, by strip number. */
+  private stripBtns = new Map<number, HTMLElement>();
+  /** Split mode's margin: the two pane buttons and the divider's grip. */
+  private splitParts: { top: HTMLElement; bottom: HTMLElement; grip: HTMLElement } | null = null;
+}
+
+/** Set a size in pixels only when it changed (writing the same value still costs a style update). */
+function setPx(el: HTMLElement, prop: 'top' | 'height', v: number) {
+  const px = v + 'px';
+  if (el.style[prop] !== px) el.style[prop] = px;
 }
 
 const REDUCED_MOTION = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;

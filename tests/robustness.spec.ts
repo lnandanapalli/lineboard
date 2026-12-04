@@ -149,3 +149,57 @@ test('signed in: until older notes’ picture uses are recorded, deleting remove
   await deleteForever(page, 'Old copy');
   await expect.poll(() => db.images!.size).toBe(0);
 });
+
+test('a damaged stroke in storage is left out instead of stopping the note from showing', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  await drag(cdp, geo.areaX + 50, stripY(geo, 0), geo.areaX + 200, stripY(geo, 0));
+  await expect.poll(() => savedStrokes(page)).toBe(1);
+  // Add rows a bug or another app could leave behind: no points, an odd count, NaN, a text box with
+  // the wrong number of points.
+  await page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('lb-local-strokes-'))!;
+    const list = JSON.parse(localStorage[k]);
+    const base = { note_id: list[0].note_id, color: '#000000', width: 3 };
+    list.push({ ...base, id: 'bad1', tool: 'pen', points: null }, { ...base, id: 'bad2', tool: 'pen', points: [1, 2] }, { ...base, id: 'bad3', tool: 'text', text: 'x', points: [1, 2, 0, 3] });
+    localStorage[k] = JSON.stringify(list);
+  });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.reload();
+  await attachBoard(page);
+  // The good stroke still draws (ink on the canvas) and nothing threw.
+  await expect
+    .poll(() => page.evaluate(() => {
+      const c = document.querySelectorAll<HTMLCanvasElement>('.canvas-area canvas')[1];
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i]) return true;
+      return false;
+    }))
+    .toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('damaged lists in the device’s storage read as empty instead of stopping the app from opening', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  await drag(cdp, geo.areaX + 50, stripY(geo, 0), geo.areaX + 200, stripY(geo, 0));
+  await expect.poll(() => savedStrokes(page)).toBe(1);
+  await page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('lb-local-strokes-'))!;
+    localStorage[k] = JSON.stringify({ not: 'a list' });
+    localStorage['lb-local-notes'] = '"damaged"';
+    localStorage['lb-local-profile'] = 'null';
+    for (const key of Object.keys(localStorage)) if (key.startsWith('lb-history')) localStorage[key] = JSON.stringify({ dirty: null, hash: 7 });
+    localStorage['lb-orientation'] = JSON.stringify({ manual: true, rotation: 45 });
+  });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.reload();
+  const board = await attachBoard(page);
+  await expect(page.locator('html')).not.toHaveAttribute('data-rotation', /.*/);
+  // Still usable: new ink draws and is saved.
+  await drag(board.cdp, board.geo.areaX + 50, stripY(board.geo, 0), board.geo.areaX + 200, stripY(board.geo, 0));
+  await expect
+    .poll(() => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('lb-local-strokes-')).reduce((n, k) => n + (Array.isArray(JSON.parse(localStorage[k])) ? JSON.parse(localStorage[k]).length : 0), 0)))
+    .toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});

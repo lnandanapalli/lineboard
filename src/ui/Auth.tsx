@@ -292,17 +292,26 @@ export function NewPasswordScreen({ sb, done }: { sb: SupabaseClient; done: () =
   const [password, setPassword] = useState('');
   const [signOutOthers, setSignOutOthers] = useState(true);
   const [msg, setMsg] = useState<{ text: string; err?: boolean }>({ text: '' });
+  const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     setMsg({ text: 'Please wait...' });
-    const { error } = await sb.auth.updateUser({ password });
-    if (error) return setMsg({ text: error.message, err: true });
-    // Someone who reset their password may be locking out an intruder: end every other session.
-    if (signOutOthers) {
-      const { error: outErr } = await sb.auth.signOut({ scope: 'others' });
-      if (outErr) console.warn('Could not sign out other devices', outErr);
+    try {
+      const { error } = await sb.auth.updateUser({ password });
+      if (error) return setMsg({ text: error.message, err: true });
+      // Someone who reset their password may be locking out an intruder: end every other session.
+      if (signOutOthers) {
+        const { error: outErr } = await sb.auth.signOut({ scope: 'others' });
+        if (outErr) console.warn('Could not sign out other devices', outErr);
+      }
+      done();
+    } catch (err) {
+      setMsg({ text: 'Could not set the password: ' + (err as Error).message, err: true });
+    } finally {
+      setBusy(false);
     }
-    done();
   };
   return (
     <div className="auth-screen">
@@ -328,7 +337,7 @@ export function NewPasswordScreen({ sb, done }: { sb: SupabaseClient; done: () =
             <input type="checkbox" checked={signOutOthers} onChange={(e) => setSignOutOthers(e.target.checked)} />
             <span>Sign out all other devices</span>
           </label>
-          <button className="btn primary wide" type="submit">
+          <button className="btn primary wide" type="submit" disabled={busy}>
             Set new password
           </button>
         </form>

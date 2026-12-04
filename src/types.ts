@@ -18,7 +18,8 @@ export interface Stroke {
   id: string;
   note_id: string;
   /**
-   * 'text': a text box. Its points are [x, y, 0] (top-left), width is the font size.
+   * 'text': a text box. Its points are [x, y, 0] (top-left; as wide as its text, wrapping at the
+   * page's edge) or [x, y, 0, x + w, y, 0] (a fixed width w it wraps inside); width is the font size.
    * 'image': a picture. Its points are [left, top, 0, right, bottom, 0], `text` is the image's id in
    * the image store and `color` its file type (e.g. "image/png").
    */

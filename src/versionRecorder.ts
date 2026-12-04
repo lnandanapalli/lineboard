@@ -43,7 +43,9 @@ export class VersionRecorder {
     /** A note's current strokes; null while they cannot be known (still loading). */
     private strokesOf: (noteId: string) => Promise<Stroke[] | null>,
   ) {
-    this.state = { dirty: {}, hash: {}, ...lsGet<Partial<RecorderState>>(key, {}) };
+    const saved = lsGet<Partial<RecorderState> | null>(key, {});
+    const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    this.state = { ...obj(saved), dirty: obj(saved?.dirty), hash: obj(saved?.hash) } as RecorderState;
     this.enabled = (store.supportsHistory?.() ?? Promise.resolve(true)).catch(() => false);
   }
 
@@ -133,6 +135,28 @@ export class VersionRecorder {
     delete this.state.dirty[noteId];
     delete this.state.hash[noteId];
     this.persist();
+  }
+
+  /**
+   * Delete every saved version of a note (the note itself stays). Waits for a version being saved
+   * now, so none lands just after. The history starts again from the note's next change.
+   */
+  async clear(noteId: string) {
+    clearTimeout(this.timers.get(noteId));
+    this.timers.delete(noteId);
+    const run = async () => {
+      const versions = await this.store.listVersions(noteId);
+      if (versions.length) await this.store.deleteVersions(versions.map((v) => v.id));
+      delete this.state.dirty[noteId];
+      delete this.state.hash[noteId];
+      this.persist();
+      // In this visit, opening the note again does not start a new history before it changes.
+      this.checked.add(noteId);
+    };
+    const next = (this.chains.get(noteId) ?? Promise.resolve()).catch(() => {}).then(run);
+    this.chains.set(noteId, next);
+    await next;
+    this.onChange(noteId);
   }
 
   /** Remember a note's newest content (after a copy brought its history along). */

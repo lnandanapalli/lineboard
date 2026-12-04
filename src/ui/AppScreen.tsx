@@ -259,18 +259,9 @@ function Swatches({ app }: { app: App }) {
       {Array.from({ length: slots - list.length }, (_, i) => (
         <span key={'slot' + i} className="swatch-slot" aria-hidden="true" />
       ))}
-      <label className="swatch-more" title="Custom colour">
-        <input
-          type="color"
-          className="color-input"
-          aria-label="Custom colour"
-          tabIndex={-1}
-          disabled={off}
-          value={/^#[0-9a-f]{6}$/i.test(color) ? color : '#000000'}
-          onChange={(e) => app.pickColor(e.target.value)}
-        />
+      <button className="swatch-more" type="button" title="Custom colour" aria-label="Custom colour" aria-haspopup="dialog" aria-expanded="false" disabled={off} onClick={(e) => app.openColorPicker(e.currentTarget)}>
         <Svg icon={icons.plus} />
-      </label>
+      </button>
     </div>
   );
 }
@@ -337,7 +328,8 @@ function SignInButton({ app, where }: { app: App; where: 'toolbar' | 'sidebar' }
 function Sidebar({ app, inert }: { app: App; inert: boolean }) {
   const el = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (el.current) attachNameTips(el.current, '.note-title, .book-title, .book-name');
+    // On unmount (signing out, say), a name tip still showing goes too.
+    if (el.current) return attachNameTips(el.current, '.note-title, .book-title, .book-name');
   }, []);
   const local = app.store.mode === 'local';
   return (

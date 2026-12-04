@@ -9,7 +9,7 @@ import { prepareImage } from './images';
 import { withDefaults, type AppUser, type BoardMode, type Flags, type Notebook, type NoteMeta, type Settings, type Stroke, type Tool, DEFAULT_NOTEBOOK_NAME, TRASH_DAYS } from './types';
 import { actionMenu, closeOpenMenu, popover } from './ui/overlays';
 import { createElement } from 'react';
-import { ExportMenu, ShapePalette, SizePicker } from './ui/ToolPopovers';
+import { ColorPicker, ExportMenu, ShapePalette, SizePicker } from './ui/ToolPopovers';
 import { attachOrientation, detachOrientation, orientation } from './orientation';
 import { debounce, h, lsGet, lsSet, uuid } from './util';
 import { dialog } from './ui/overlays';
@@ -268,13 +268,28 @@ export class App {
   }
 
   /** Tear down before switching user. */
-  destroy() {
+  destroy(opts: { discard?: boolean } = {}) {
+    // A text box still being typed goes into the save queue first: a stopped queue takes nothing.
+    // Not when the account was just deleted (`discard`): there is nowhere left to save to.
+    if (!opts.discard) {
+      try {
+        this.board?.finishText();
+        if (this.current && this.loadedNote === this.current.id) this.history.leave(this.current.id, this.board.allStrokes());
+      } catch (e) {
+        console.error(e);
+      }
+      // A setting changed just before signing out is saved now, not lost.
+      this.saveSettingsDebounced.flush();
+    }
     this.abort.abort();
     this.historyPanel?.close();
+    this.board?.destroy();
     this.history.stop();
     this.queue.stop();
     if (this.appEl) detachOrientation(this.appEl);
     this.settingsPanel.destroy();
+    if (this.profileUrl) URL.revokeObjectURL(this.profileUrl);
+    this.profileUrl = null;
   }
 
   private lsKey(k: string) {
@@ -689,6 +704,12 @@ export class App {
   }
 
   /** The size picker, under its toolbar button (`anchor`). */
+  /** More colours than the toolbar's: a grid and an exact colour, drawn by the app. */
+  openColorPicker(anchor: HTMLElement) {
+    if (anchor.getAttribute('aria-expanded') === 'true') return void closeOpenMenu();
+    const { close } = popover(anchor, createElement(ColorPicker, { app: this, current: this.toolState().color, close: () => close() }), { label: 'Custom colour' });
+  }
+
   openSizePicker(anchor: HTMLElement) {
     if (anchor.getAttribute('aria-expanded') === 'true') return void closeOpenMenu();
     popover(anchor, createElement(SizePicker, { app: this }), { label: `${this.sizeName} size` });
@@ -735,6 +756,7 @@ export class App {
         if (this.loadedNote === note.id) last = this.board.insertImage(id, img.type, bitmap, slots[i]);
         else {
           // Another note is open now: save the picture into the one it was added to, where it was shown.
+          bitmap.close(); // not shown: the other note decodes it when it opens
           this.queue.upsert([Board.imageStroke(id, img.type, box, note.id)]);
           note.updated_at = new Date().toISOString();
           this.history.changed(note.id);
@@ -1285,6 +1307,7 @@ export class App {
     const n = this.looseTrash().find((x) => x.id === id);
     if (!n) return toast('That note is no longer in the trash. It may have been restored or deleted on another device.', 'error');
     const books = this.activeBooks();
+    if (!books.length) return toast('There is no notebook to restore it into. Make or restore a notebook first.', 'error');
     const first = books.find((b) => b.id === this.currentBook?.id);
     const ordered = first ? [first, ...books.filter((b) => b !== first)] : books;
     const target = await dialog({
@@ -1588,10 +1611,14 @@ export class App {
     if (navigator.canShare?.(data)) {
       try {
         await navigator.share(data);
+        return;
       } catch (e) {
-        if ((e as Error).name !== 'AbortError') toast('Could not share: ' + (e as Error).message, 'error');
+        const name = (e as Error).name;
+        if (name === 'AbortError') return;
+        // Making the file took long enough that the browser no longer counts the press as the
+        // user's (or the share menu refused the file): download it instead.
+        if (name !== 'NotAllowedError' && name !== 'DataError' && name !== 'TypeError') return toast('Could not share: ' + (e as Error).message, 'error');
       }
-      return;
     }
     this.download(file, file.name);
     toast(`Downloaded “${file.name}”. Send it however you like; Lineboard files can be imported with Notes > Import.`);
@@ -1613,6 +1640,8 @@ export class App {
         })
       : 'lbd';
     if (!kind) return;
+    // While the dialog was open, another note may have been opened: share only the note that was asked for.
+    if (kind !== 'lbd' && !(n.id === this.current?.id && this.loadedNote === n.id)) return toast('The note changed; open it and share it again.', 'error');
     try {
       this.board.finishText();
       const name = n.title || 'Untitled';
@@ -1675,6 +1704,8 @@ export class App {
       input.remove();
       if (f) void this.importFile(f);
     });
+    // Closing the file chooser without a file: take the hidden field away too.
+    input.addEventListener('cancel', () => input.remove());
     document.body.append(input);
     input.click();
   }
@@ -1690,7 +1721,8 @@ export class App {
       const doc = await readNotesFile(file);
       const total = doc.notebooks.reduce((n, b) => n + b.notes.length, 0);
       toast(total > 1 ? `Importing ${total} notes...` : 'Importing...');
-      const res = await importDocument(this.store, doc, this.currentBook, this.notebooks);
+      // Into notebooks in use: notes filed into an archived notebook of the same name would vanish.
+      const res = await importDocument(this.store, doc, this.currentBook, this.activeBooks());
       const [books, notes] = await Promise.all([this.store.listNotebooks(), this.store.listNotes()]);
       this.setLibrary(books, notes);
       const first = this.notes.find((n) => n.id === res.notes[0]?.id);

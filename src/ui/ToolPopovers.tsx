@@ -166,3 +166,56 @@ export function ExportMenu({ app, close }: { app: App; close: () => void }) {
     </div>
   );
 }
+
+/** A colour from hue (degrees), saturation and lightness (0..100), as #rrggbb. */
+function hsl(h: number, s: number, l: number): string {
+  const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    const v = l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(v * 255).toString(16).padStart(2, '0');
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+/** Ten hues in four shades, and a row of greys from black to white. */
+const HUES = [0, 22, 42, 60, 95, 150, 180, 205, 230, 275, 305, 335];
+const MORE_COLORS = [
+  ...[30, 45, 60, 78].flatMap((l) => HUES.map((h) => hsl(h, l >= 78 ? 70 : 80, l))),
+  ...Array.from({ length: HUES.length }, (_, i) => hsl(0, 0, Math.round((i * 100) / (HUES.length - 1)))),
+];
+
+/**
+ * More colours: a grid to pick from, and a field for an exact colour (#rrggbb). Drawn by the app,
+ * in place of the browser's colour picker (on Android a system dialog that does not fit the app).
+ */
+export function ColorPicker({ app, current, close }: { app: App; current: string; close: () => void }) {
+  const [hex, setHex] = useState(current);
+  const valid = (v: string) => /^#?[0-9a-f]{6}$/i.test(v.trim());
+  const use = (c: string) => {
+    app.pickColor(c.toLowerCase());
+    close();
+  };
+  return (
+    <div className="color-picker">
+      <div className="color-grid" role="group" aria-label="Colours">
+        {MORE_COLORS.map((c) => (
+          <button key={c} type="button" className={'color-cell' + (c === current.toLowerCase() ? ' on' : '')} style={{ background: c }} aria-label={'Colour ' + c} title={c} onClick={() => use(c)} />
+        ))}
+      </div>
+      <form
+        className="color-hex"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (valid(hex)) use('#' + hex.trim().replace(/^#/, ''));
+        }}
+      >
+        <i className="color-preview" style={{ background: valid(hex) ? '#' + hex.trim().replace(/^#/, '') : 'transparent' }} />
+        <input className="dlg-input" aria-label="Hex colour" spellCheck={false} autoComplete="off" maxLength={7} value={hex} onChange={(e) => setHex(e.target.value)} />
+        <button className="btn primary" type="submit" disabled={!valid(hex)}>
+          Use
+        </button>
+      </form>
+    </div>
+  );
+}

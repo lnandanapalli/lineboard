@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { KeysChangedError, MIN_PASSPHRASE, type KeyVault } from '../crypto/vault';
 import type { SupabaseStore } from '../store/supabaseStore';
+import type { AccountSecurity } from '../account';
+import { confirmItsYou } from './Security';
 import { toast } from './Toast';
 import { Logo } from './Logo';
 import { Actions, Btn, Check, ErrorLine, Field, openSteps, PassInput, Step, StepForm, useAction, type StepCtl } from './steps';
@@ -449,6 +451,8 @@ export interface UnlockOptions {
   store: SupabaseStore;
   email: string | null;
   signOut: () => void;
+  /** To ask "Confirm it's you" before starting over, as deleting the account does. */
+  account: AccountSecurity;
 }
 
 /** The brand and heading of a full-page step (unlock, two-step verification). */
@@ -593,6 +597,9 @@ function LostBoth({ o, done, foot }: UnlockView) {
         onSubmit={() => {
           if (typed.trim() !== 'DELETE') return a.setErr('Type DELETE to confirm.');
           void a.run('Deleting...', async () => {
+            // Wiping every note is as final as deleting the account, so it needs the same proof: the
+            // account password (and a code, with two-step verification), not just a signed-in device.
+            if (!(await confirmItsYou(o.account, o.email, 'Starting over permanently deletes every note and notebook in this account.'))) return;
             await o.store.deleteEverything();
             await o.vault.removeKeys();
             toast('Encrypted notes deleted. You are starting with an empty notebook.');

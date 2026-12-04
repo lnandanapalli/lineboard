@@ -428,15 +428,17 @@ export class SupabaseStore implements Store {
   async listNotes(): Promise<NoteMeta[]> {
     await this.probeCols();
     // Page through: the API returns at most 1000 rows per request, and an account may have more notes.
+    // By id, which never changes: paging by date would skip or repeat a note edited meanwhile.
     const rows: NoteRow[] = [];
     for (let from = 0; ; from += PAGE) {
-      const { data, error } = await this.sb.from('notes').select(this.noteCols()).order('updated_at', { ascending: false }).order('id', { ascending: true }).range(from, from + PAGE - 1);
+      const { data, error } = await this.sb.from('notes').select(this.noteCols()).order('id', { ascending: true }).range(from, from + PAGE - 1);
       check(error);
       const page = (data ?? []) as unknown as NoteRow[];
       rows.push(...page);
       if (page.length < PAGE) break;
     }
-    return Promise.all(rows.map((r) => this.decodeNote(r)));
+    const notes = await Promise.all(rows.map((r) => this.decodeNote(r)));
+    return notes.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
   async createNote(title: string, notebookId: string): Promise<NoteMeta> {
@@ -1071,5 +1073,25 @@ export class SupabaseStore implements Store {
     check(error);
     const { error: ne } = await this.sb.from('notes').delete().eq('user_id', this.userId);
     check(ne);
+    // The pictures (and the profile picture) were encrypted with the lost keys too: nothing can read
+    // them, and they would still count against the account's picture quota.
+    const bucket = this.sb.storage.from(IMAGE_BUCKET);
+    for (let round = 0; round < 1000; round++) {
+      const { data, error } = await bucket.list(this.userId, { limit: 1000 });
+      if (error) {
+        if (/bucket not found/i.test(error.message ?? '')) break; // pictures were never set up
+        throw imageError(error);
+      }
+      const names = (data ?? []).filter((f) => f.name && f.id !== null).map((f) => `${this.userId}/${f.name}`);
+      if (!names.length) break;
+      const { data: removed, error: re } = await bucket.remove(names);
+      if (re) throw imageError(re);
+      if (!removed?.length) throw new StoreError('Could not remove the pictures of the deleted notes.', false);
+    }
+    const profile = await this.loadProfile();
+    if (profile.picture) {
+      const { error: pe } = await this.sb.auth.updateUser({ data: { picture: null, picture_type: null } });
+      if (pe) throw new StoreError(pe.message, false);
+    }
   }
 }

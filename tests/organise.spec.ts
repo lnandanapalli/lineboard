@@ -158,7 +158,7 @@ test('Share sends a PDF, picture or Lineboard file from the device (here: downlo
   const share = async (choice: string) => {
     await page.getByRole('button', { name: 'Share or export', exact: true }).click();
     await page.getByRole('button', { name: /^Share…/ }).click();
-    await page.locator('dialog[open] select').selectOption({ label: choice });
+    await page.locator('dialog[open]').getByRole('radio', { name: choice, exact: true }).click();
     const wait = page.waitForEvent('download');
     await page.locator('dialog').getByRole('button', { name: 'Share' }).click();
     const d = await wait;
@@ -213,7 +213,7 @@ test('a PDF keeps a 200-character title ending in a bracket intact', async ({ pa
   await page.locator('.scrim').click();
   await page.getByRole('button', { name: 'Share or export', exact: true }).click();
   await page.getByRole('button', { name: /^Share…/ }).click();
-  await page.locator('dialog[open] select').selectOption({ label: 'PDF' });
+  await page.locator('dialog[open]').getByRole('radio', { name: 'PDF' }).click();
   const wait = page.waitForEvent('download');
   await page.locator('dialog').getByRole('button', { name: 'Share' }).click();
   const bytes = readFileSync((await (await wait).path())!).toString('latin1');
@@ -292,8 +292,8 @@ test('deleting a note asks, then moves it to the Trash notebook; restoring asks 
   await expect(trash.locator('li')).toContainText('deleted for good in 30 days');
   await trash.getByRole('button', { name: 'Restore "Draft"' }).click();
   await expect(dlg(page)).toContainText('Restore note');
-  await expect(dlg(page).locator('select option')).toHaveText(['Physics', 'My Notebook']);
-  await dlg(page).locator('select').selectOption({ label: 'My Notebook' });
+  await expect(dlg(page).getByRole('radio')).toHaveText(['Physics', 'My Notebook']);
+  await dlg(page).getByRole('radio', { name: 'My Notebook', exact: true }).click();
   await dlg(page).getByRole('button', { name: 'Restore' }).click();
   await expect(page.locator('#toast')).toContainText('Restored "Draft" to "My Notebook"');
   await expect(trash).toContainText('The trash is empty');
@@ -329,7 +329,7 @@ test('restoring into a notebook deleted elsewhere meanwhile fails and says so; t
   await dlg(page).getByRole('button', { name: 'Move to trash' }).click();
   const trash = await openTrash(page);
   await trash.getByRole('button', { name: 'Restore "Draft"' }).click();
-  await dlg(page).locator('select').selectOption({ label: 'Physics' });
+  await dlg(page).getByRole('radio', { name: 'Physics', exact: true }).click();
   // While the question is open, another tab deletes "Physics" for good.
   await elsewhere(page, (books, notes) => {
     const id = books.find((b) => b.name === 'Physics')!.id;
@@ -348,7 +348,7 @@ test('restoring into a notebook deleted elsewhere meanwhile fails and says so; t
   await newNotebook(page, 'Chemistry');
   await openTrash(page);
   await trash.getByRole('button', { name: 'Restore "Draft"' }).click();
-  await dlg(page).locator('select').selectOption({ label: 'Chemistry' });
+  await dlg(page).getByRole('radio', { name: 'Chemistry', exact: true }).click();
   await elsewhere(page, (books) => {
     books.find((b) => b.name === 'Chemistry')!.deleted_at = new Date().toISOString();
   });
@@ -459,7 +459,7 @@ test('actions on a note or notebook changed in another tab fail with a clear mes
   await elsewhere(page, (books) => {
     books.find((b) => b.name === 'Chemistry')!.deleted_at = new Date().toISOString();
   });
-  await dlg(page).locator('select').selectOption({ label: 'Chemistry' });
+  await dlg(page).getByRole('radio', { name: 'Chemistry', exact: true }).click();
   await dlg(page).getByRole('button', { name: 'Move' }).click();
   await expect(page.locator('#toast')).toContainText('Move failed. That notebook no longer exists');
   expect((await notes(page)).find((n) => n.title === 'Optics')?.notebook_id).toBe((await books(page)).find((b) => b.name === 'Physics')!.id);
@@ -521,7 +521,7 @@ test('signed in: the trash is a notebook in the account; another device deleting
   const trash = await openTrash(page);
   await expect(trash.locator('li')).toContainText('Cloud draft');
   await trash.getByRole('button', { name: 'Restore "Cloud draft"' }).click();
-  await dlg(page).locator('select').selectOption({ label: 'Physics' });
+  await dlg(page).getByRole('radio', { name: 'Physics', exact: true }).click();
   // Another device moves "Physics" to the trash meanwhile: the database refuses the move.
   db.notebooks.find((b) => b.name === 'Physics')!.deleted_at = new Date().toISOString();
   await dlg(page).getByRole('button', { name: 'Restore' }).click();
@@ -529,7 +529,7 @@ test('signed in: the trash is a notebook in the account; another device deleting
   expect(db.notes.find((n) => n.title === 'Cloud draft')?.notebook_id).toBe(trashId);
   // Into one that is there, it works.
   await trash.getByRole('button', { name: 'Restore "Cloud draft"' }).click();
-  await expect(dlg(page).locator('select option')).toHaveText(['My Notebook']);
+  await expect(dlg(page).getByRole('radio')).toHaveText(['My Notebook']);
   await dlg(page).getByRole('button', { name: 'Restore' }).click();
   await expect.poll(() => db.notes.find((n) => n.title === 'Cloud draft')?.notebook_id).toBe(USER_ID);
   await page.locator('.settings-close').click();

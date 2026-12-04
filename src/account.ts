@@ -1,3 +1,4 @@
+import { cutUnits } from './util';
 import { config } from './config';
 import { isAuthSessionMissingError, type Factor, type SupabaseClient } from '@supabase/supabase-js';
 
@@ -163,7 +164,13 @@ export class AccountSecurity {
       return { data: null, error: { message: 'Could not reach the server. Check your connection and try again.' } };
     }
     const text = await res.text();
-    const body = text ? (JSON.parse(text) as unknown) : null;
+    let body: unknown = null;
+    try {
+      body = text ? (JSON.parse(text) as unknown) : null;
+    } catch {
+      // Not JSON (a proxy or gateway error page).
+      return { data: null, error: { message: res.ok ? 'The server sent an unexpected answer. Try again.' : `The server could not be reached properly (${res.status}). Try again.` } };
+    }
     return res.ok ? { data: body as T, error: null } : { data: null, error: body as AnyErr };
   }
 
@@ -278,8 +285,10 @@ export class AccountSecurity {
       }
       const names = (data ?? []).filter((f) => f.name && f.id !== null).map((f) => `${userId}/${f.name}`);
       if (!names.length) break;
-      const { error: re } = await bucket.remove(names);
+      const { data: removed, error: re } = await bucket.remove(names);
       if (re) fail(re as AnyErr, 'Could not remove your pictures');
+      // Nothing removed (the files are listed but cannot be deleted): stop instead of listing them again and again.
+      if (!removed?.length) throw new AccountError('Could not remove your pictures. Try again later.');
     }
     const { error } = await this.rpcAsConfirmed<null>('delete_my_account');
     if (error) {
@@ -309,11 +318,11 @@ export class AccountSecurity {
   async addPasskey(name: string) {
     const { data, error } = await this.sb.auth.registerPasskey();
     if (error) fail(error, 'Could not add the passkey');
-    if (name && data?.id) await this.sb.auth.passkey.update({ passkeyId: data.id, friendlyName: name.slice(0, 120) });
+    if (name && data?.id) await this.sb.auth.passkey.update({ passkeyId: data.id, friendlyName: cutUnits(name, 120) });
   }
 
   async renamePasskey(id: string, name: string) {
-    const { error } = await this.sb.auth.passkey.update({ passkeyId: id, friendlyName: name.slice(0, 120) });
+    const { error } = await this.sb.auth.passkey.update({ passkeyId: id, friendlyName: cutUnits(name, 120) });
     if (error) fail(error, 'Could not rename the passkey');
   }
 

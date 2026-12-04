@@ -73,7 +73,7 @@ test('a note can be moved to another notebook', async ({ page }) => {
 
   await page.locator('.note-list li', { hasText: 'Move me' }).locator('.more-btn').click();
   await page.getByRole('menuitem', { name: 'Move to notebook' }).click();
-  await page.locator('dialog[open] select').selectOption({ label: 'Physics' });
+  await page.locator('dialog[open]').getByRole('radio', { name: 'Physics' }).click();
   await answerDialog(page, 'Move');
 
   // The open note follows the move.

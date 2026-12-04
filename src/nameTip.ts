@@ -45,6 +45,8 @@ export function attachNameTips(root: HTMLElement, selector: string) {
   });
   root.addEventListener('pointerdown', (e) => {
     hide();
+    // A long press that ended without a click (the finger slid away) must not swallow the next tap.
+    swallowClick = false;
     if (e.pointerType !== 'touch') return;
     const el = target(e);
     if (!el || !truncated(el)) return;

@@ -23,7 +23,13 @@ interface Stored {
 }
 const KEY = 'lb-orientation';
 
-let state: Stored = { manual: false, rotation: 0, ...lsGet<Partial<Stored>>(KEY, {}) };
+/** What was saved, if it makes sense (a damaged value must not turn the app by an odd angle). */
+function loadStored(): Stored {
+  const v = lsGet<Partial<Stored> | null>(KEY, {}) ?? {};
+  const r = Number(v.rotation);
+  return { manual: v.manual === true, rotation: [0, 90, 180, 270].includes(r) ? (r as Rotation) : 0 };
+}
+let state: Stored = loadStored();
 /** The rotation currently applied to the app element (0 when manual orientation is off). */
 let applied: Rotation = 0;
 let appEl: HTMLElement | null = null;

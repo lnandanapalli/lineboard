@@ -42,8 +42,8 @@ export class WrongSecretError extends Error {}
  * another device). Nothing was overwritten: the notes stay readable with the keys made there.
  */
 export class KeysChangedError extends Error {
-  constructor() {
-    super('Encryption was just set up on another device, so nothing was changed here. Reload, then unlock with the passphrase chosen there.');
+  constructor(message = 'Encryption was just set up on another device, so nothing was changed here. Reload, then unlock with the passphrase chosen there.') {
+    super(message);
   }
 }
 
@@ -242,9 +242,7 @@ export class KeyVault {
   }
 
   async setState(state: EncryptionState) {
-    const { error } = await this.sb.from('user_keys').update({ state, updated_at: new Date().toISOString() }).eq('user_id', this.userId);
-    if (error) throw new Error(error.message || 'Could not update encryption state');
-    if (this.row) this.row.state = state;
+    await this.patch({ state }, 'Could not update encryption state');
   }
 
   /** Re-wrap the data key under a new passphrase. `proof` is the current passphrase or the recovery key. */
@@ -272,13 +270,25 @@ export class KeyVault {
     (await this.unwrapWithPassphrase(passphrase)).fill(0);
   }
 
-  private async patch(fields: Partial<KeyRow>) {
-    const { error } = await this.sb
+  /**
+   * Change the account's key row, only if it still holds the keys this device knows: keys replaced
+   * on another device meanwhile are never overwritten (wrapping this device's old data key into
+   * their row would leave every note encrypted there unreadable).
+   */
+  private async patch(fields: Partial<KeyRow>, failure = 'Could not save encryption keys') {
+    const row = this.requireRow();
+    const { data, error } = await this.sb
       .from('user_keys')
       .update({ ...fields, updated_at: new Date().toISOString() })
-      .eq('user_id', this.userId);
-    if (error) throw new Error(error.message || 'Could not save encryption keys');
-    Object.assign(this.requireRow(), fields);
+      .eq('user_id', this.userId)
+      .eq('key_id', row.key_id)
+      .select('user_id');
+    if (error) throw new Error(error.message || failure);
+    if (!data?.length) {
+      await this.refresh().catch(() => {});
+      throw new KeysChangedError('Your encryption keys were changed on another device, so nothing was changed here. Reload, then try again.');
+    }
+    Object.assign(row, fields);
   }
 
   /** Forget the key on this device (sign out). The account keeps its keys. */

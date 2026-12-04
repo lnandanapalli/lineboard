@@ -122,7 +122,7 @@ button { font: inherit; color: inherit; }
 .swatch svg { width: 16px; height: 16px; color: var(--tick); stroke-width: 3; }
 .swatch-slot { width: 24px; height: 24px; margin: 0 3px; flex: none; } /* keeps a palette's space when it has fewer colours */
 .swatches.disabled { opacity: 0.35; }
-.swatches.disabled .swatch, .swatches.disabled .swatch-more, .swatches.disabled .color-input { cursor: default; }
+.swatches.disabled .swatch, .swatches.disabled .swatch-more { cursor: default; }
 .swatches.disabled .swatch-more:hover { border-color: var(--line-strong); color: var(--muted); }
 .width-btn { width: 32px; height: 36px; border: 0; border-radius: 8px; background: transparent; display: grid; place-items: center; cursor: pointer; flex: none; }
 .width-btn i { display: block; background: var(--ink); border-radius: 50%; }
@@ -604,6 +604,7 @@ html[data-rotation="90"] .settings-modal, html[data-rotation="270"] .settings-mo
 
 /* ----- Shape palette ----- */
 .popover:has(.shape-palette) { width: min(296px, calc(100vw - 16px)); }
+.popover:has(.color-picker) { width: min(336px, calc(100vw - 16px)); padding: 10px; }
 .shape-palette { display: flex; flex-direction: column; gap: 12px; }
 .shape-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .shape-cell {
@@ -625,12 +626,20 @@ html[data-rotation="90"] .settings-modal, html[data-rotation="270"] .settings-mo
 /* ----- Text boxes being typed (see Board.openEditor) ----- */
 .text-editor {
   position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; outline: 1.5px dashed var(--accent); outline-offset: 3px;
-  background: var(--editor-bg); resize: none; overflow: hidden; white-space: pre; touch-action: auto;
+  background: var(--editor-bg); resize: none; overflow: hidden; white-space: pre; overflow-wrap: normal; word-break: normal; touch-action: auto;
   min-width: 1em;
 }
 
 .text-frame { position: absolute; z-index: 2; cursor: move; touch-action: none; border-radius: 6px; }
 @media (hover: hover) { .text-frame:hover { background: rgba(37, 99, 235, 0.07); } }
+/* Its left and right edges set the box's width: the usual resize cursor, and a grip to grab on touch. */
+.text-resize { position: absolute; top: 0; bottom: 0; width: 16px; cursor: ew-resize; touch-action: none; }
+.text-resize.l { left: 0; }
+.text-resize.r { right: 0; }
+.text-resize::after {
+  content: ''; position: absolute; left: 5px; top: 50%; width: 6px; height: 28px; max-height: calc(100% - 24px); transform: translateY(-50%);
+  border-radius: 3px; background: var(--panel); border: 1.5px solid var(--accent); box-sizing: border-box;
+}
 
 /* ----- Text format bar (above a text box being typed, or selected text boxes) ----- */
 .text-bar {
@@ -665,15 +674,14 @@ html[data-rotation="90"] .settings-modal, html[data-rotation="270"] .settings-mo
   position: absolute; z-index: 4; transform: translateX(-50%); display: flex; gap: 2px; padding: 3px;
   background: var(--tip-bg); border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,0.2); touch-action: manipulation;
 }
-.select-bar button { border: 0; background: transparent; color: #fff; font-size: 13px; font-weight: 500; padding: 7px 11px; border-radius: 7px; cursor: pointer; }
+.select-bar button { border: 0; background: transparent; color: #fff; font-size: 13px; font-weight: 500; white-space: nowrap; padding: 7px 11px; border-radius: 7px; cursor: pointer; }
 .select-bar button:hover { background: rgba(255,255,255,0.14); }
 .swatch-more {
   position: relative; width: 28px; height: 28px; margin: 0 1px; border-radius: 50%; flex: none; display: grid; place-items: center; cursor: pointer;
-  border: 1.5px dashed var(--line-strong); color: var(--muted);
+  border: 1.5px dashed var(--line-strong); color: var(--muted); background: transparent; padding: 0; font: inherit;
 }
 .swatch-more svg { width: 16px; height: 16px; }
 .swatch-more:hover { border-color: var(--ink); color: var(--ink); }
-.color-input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; border: 0; padding: 0; }
 .board-host.drop-target::after { content: 'Drop a picture to add it'; position: absolute; inset: 8px; z-index: 6; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 14px; background: rgba(219,234,254,0.6); color: var(--accent); font-weight: 600; pointer-events: none; }
 
 /* ----- Version history ----- */
@@ -826,3 +834,29 @@ html[data-theme="dark"] .mfa-qr img { background: #fff; } /* QR codes need a lig
 .auth-sent h2 { margin: 0; font-size: 22px; }
 .auth-sent p { margin: 0; line-height: 1.55; }
 .auth-sent .link { align-self: flex-start; }
+
+/* ----- Choosing one of a few options (ChoiceList, in place of <select>) ----- */
+.choice-list { display: flex; flex-direction: column; gap: 4px; max-height: min(320px, 45vh); overflow-y: auto; overscroll-behavior: contain; }
+.choice-list.row { flex-direction: row; flex-wrap: wrap; max-height: none; overflow: visible; }
+.choice {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; min-height: 40px;
+}
+.choice-list.row .choice { width: auto; flex: 1 1 auto; justify-content: center; text-align: center; }
+.choice::before { content: ''; flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line-strong); box-sizing: border-box; }
+.choice-list.row .choice::before { display: none; }
+.choice:hover { border-color: var(--line-strong); }
+.choice.on { border-color: var(--accent); background: var(--accent-soft); }
+.choice.on::before { border: 5px solid var(--accent); }
+.choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice-field { display: flex; flex-direction: column; gap: 6px; }
+
+/* ----- Custom colour (ColorPicker, in place of the browser's colour picker) ----- */
+.color-picker { display: flex; flex-direction: column; gap: 10px; }
+.color-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
+.color-cell { width: 100%; aspect-ratio: 1; height: auto; min-width: 0; border-radius: 5px; border: 1px solid rgba(0,0,0,0.12); padding: 0; cursor: pointer; }
+.color-cell.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.color-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.color-hex { display: flex; align-items: center; gap: 8px; }
+.color-hex .dlg-input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; }
+.color-preview { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); }
