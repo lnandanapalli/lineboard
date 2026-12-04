@@ -428,15 +428,17 @@ export class SupabaseStore implements Store {
   async listNotes(): Promise<NoteMeta[]> {
     await this.probeCols();
     // Page through: the API returns at most 1000 rows per request, and an account may have more notes.
+    // By id, which never changes: paging by date would skip or repeat a note edited meanwhile.
     const rows: NoteRow[] = [];
     for (let from = 0; ; from += PAGE) {
-      const { data, error } = await this.sb.from('notes').select(this.noteCols()).order('updated_at', { ascending: false }).order('id', { ascending: true }).range(from, from + PAGE - 1);
+      const { data, error } = await this.sb.from('notes').select(this.noteCols()).order('id', { ascending: true }).range(from, from + PAGE - 1);
       check(error);
       const page = (data ?? []) as unknown as NoteRow[];
       rows.push(...page);
       if (page.length < PAGE) break;
     }
-    return Promise.all(rows.map((r) => this.decodeNote(r)));
+    const notes = await Promise.all(rows.map((r) => this.decodeNote(r)));
+    return notes.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
   async createNote(title: string, notebookId: string): Promise<NoteMeta> {

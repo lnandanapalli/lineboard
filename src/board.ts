@@ -125,6 +125,20 @@ function crossesOutline(line: number[], poly: number[]): boolean {
   return false;
 }
 
+/**
+ * Can this stroke be drawn? Strokes come from storage, other devices and older versions of the app;
+ * one damaged row (no points, an odd count, NaN) must not stop the rest of the note from showing.
+ */
+function drawable(s: Stroke | null | undefined): s is Stroke {
+  if (!s || typeof s !== 'object' || !['pen', 'highlighter', 'text', 'image'].includes(s.tool)) return false;
+  const p = s.points;
+  if (!Array.isArray(p) || p.length < 3 || p.length % 3 || !p.every(Number.isFinite)) return false;
+  if (!(Number.isFinite(s.width) && s.width > 0)) return false;
+  if (s.tool === 'image') return p.length === 6;
+  if (s.tool === 'text') return (p.length === 3 || p.length === 6) && (s.text == null || typeof s.text === 'string');
+  return true;
+}
+
 /** A copy of a stroke scaled by f about (ax, ay). Text grows with it; ink keeps its pen width. */
 function scaled(s: Stroke, ax: number, ay: number, f: number): Stroke {
   const p = s.points.slice();
@@ -272,7 +286,14 @@ function browserWrap(line: string, size: number, style: TextStyle | undefined, m
  * The lines of a text box as shown, and its size (page units). The box is `wrap` wide when it has a
  * fixed width; otherwise as wide as its longest line, up to the page's right edge, where it wraps.
  */
+let lastLayout: { key: string; out: ReturnType<typeof layoutUncached> } | null = null;
+/** layoutText for the box being typed is asked for on every frame: remember the last answer. */
 function layoutText(text: string, size: number, style: TextStyle | undefined, x: number, wrap: number | null) {
+  const key = JSON.stringify([text, size, cleanStyle(style), x, wrap]);
+  if (lastLayout?.key !== key) lastLayout = { key, out: layoutUncached(text, size, style, x, wrap) };
+  return lastLayout.out;
+}
+function layoutUncached(text: string, size: number, style: TextStyle | undefined, x: number, wrap: number | null) {
   measureCtx ??= document.createElement('canvas').getContext('2d')!;
   measureCtx.font = fontCss(style, size);
   const limit = wrap ?? autoWrap(x, size);
@@ -436,11 +457,12 @@ export class Board {
       this.pending.clear();
       this.updateBusy();
     }
+    if (!sameNote) this.dropImages(strokes);
     this.noteId = noteId;
     this.area.dataset.note = noteId; // which note the board shows (tests wait for it)
     this.strokes = [];
     this.byId.clear();
-    for (const s of strokes) this.cache(s);
+    for (const s of strokes) if (drawable(s)) this.cache(s);
     if (sameNote) {
       // Keep the place on the page, and point an edit at the freshly loaded copy of its text box.
       const ed = this.editor!;
@@ -460,7 +482,7 @@ export class Board {
 
   /** Re-add strokes (undo of erase / redo of add). */
   addStrokes(strokes: Stroke[]) {
-    for (const s of strokes) if (!this.byId.has(s.id)) this.cache(s);
+    for (const s of strokes) if (drawable(s) && !this.byId.has(s.id)) this.cache(s);
     this.invalidate('ink', 'bg', 'margin');
   }
 
@@ -575,7 +597,7 @@ export class Board {
     this.cancelActive();
     this.eraserCursor = null;
     // Gone ink first, so what is there now is drawn over it.
-    const order = [...strokes].sort((a, b) => Number(b.mark === 'removed') - Number(a.mark === 'removed'));
+    const order = strokes.filter(({ s }) => drawable(s)).sort((a, b) => Number(b.mark === 'removed') - Number(a.mark === 'removed'));
     this.preview = { items: order.map(({ s, mark }) => ({ c: this.measure(s), mark })), drag: null };
     this.el.classList.add('previewing');
     this.invalidate('bg', 'ink', 'live', 'margin');
@@ -1571,6 +1593,7 @@ export class Board {
 
   /** Text boxes measured before their font had loaded: size them again. */
   private remeasureText() {
+    lastLayout = null; // measured with the fallback font
     for (const c of this.strokes) {
       if (c.s.tool !== 'text') continue;
       const b = layoutText(c.s.text ?? '', c.s.width, c.s.font, c.s.points[0], textWrap(c.s));
@@ -1833,13 +1856,30 @@ export class Board {
     }
     load(id, s.color)
       .then((blob) => createImageBitmap(blob))
-      .then((bm) => this.images.set(id, bm))
+      .then((bm) => {
+        // Dropped meanwhile (another note opened): not kept.
+        if (this.images.get(id) === 'loading') this.images.set(id, bm);
+        else bm.close();
+      })
       .catch((e) => {
         console.warn('Picture not loaded', e);
-        this.images.set(id, 'error');
+        if (this.images.get(id) === 'loading') this.images.set(id, 'error');
       })
       .finally(() => this.invalidate('ink'));
     return 'loading';
+  }
+
+  /**
+   * Another note opened: let go of the pictures it does not show (decoded pictures are large, and a
+   * session can visit many notes), and try again those that failed to load.
+   */
+  private dropImages(keep: Stroke[]) {
+    const used = new Set(keep.filter((s) => s.tool === 'image' && s.text).map((s) => s.text!));
+    for (const [id, img] of this.images) {
+      if (used.has(id) && img !== 'error') continue;
+      if (img instanceof ImageBitmap) img.close();
+      this.images.delete(id);
+    }
   }
 
   /** Wait for every picture on the page (before exporting). */
@@ -2362,14 +2402,8 @@ export class Board {
     if (box && a?.scale) {
       // Resizing: draw the selection at its new size (pictures underneath ink, as on the page).
       const { ax, ay, f } = a.scale;
-      const preview = [...this.selection].map((c) => ({ ...c, s: scaled(c.s, ax, ay, f), path: null, pieces: undefined }));
-      for (const pass of [true, false])
-        for (const c of preview) {
-          if ((c.s.tool === 'image') !== pass) continue;
-          const p = c.s.points;
-          if (c.s.tool === 'image') Object.assign(c, { minX: p[0], minY: p[1], maxX: p[3], maxY: p[4] });
-          this.drawStroke(ctx, c);
-        }
+      const preview = [...this.selection].map((c) => this.measure(scaled(c.s, ax, ay, f)));
+      for (const pass of [true, false]) for (const c of preview) if ((c.s.tool === 'image') === pass) this.drawStroke(ctx, c);
       box = { minX: ax + (box.minX - ax) * f, minY: ay + (box.minY - ay) * f, maxX: ax + (box.maxX - ax) * f, maxY: ay + (box.maxY - ay) * f };
     }
     if (box) {

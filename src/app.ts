@@ -275,6 +275,8 @@ export class App {
     this.queue.stop();
     if (this.appEl) detachOrientation(this.appEl);
     this.settingsPanel.destroy();
+    if (this.profileUrl) URL.revokeObjectURL(this.profileUrl);
+    this.profileUrl = null;
   }
 
   private lsKey(k: string) {
@@ -735,6 +737,7 @@ export class App {
         if (this.loadedNote === note.id) last = this.board.insertImage(id, img.type, bitmap, slots[i]);
         else {
           // Another note is open now: save the picture into the one it was added to, where it was shown.
+          bitmap.close(); // not shown: the other note decodes it when it opens
           this.queue.upsert([Board.imageStroke(id, img.type, box, note.id)]);
           note.updated_at = new Date().toISOString();
           this.history.changed(note.id);
@@ -1690,7 +1693,8 @@ export class App {
       const doc = await readNotesFile(file);
       const total = doc.notebooks.reduce((n, b) => n + b.notes.length, 0);
       toast(total > 1 ? `Importing ${total} notes...` : 'Importing...');
-      const res = await importDocument(this.store, doc, this.currentBook, this.notebooks);
+      // Into notebooks in use: notes filed into an archived notebook of the same name would vanish.
+      const res = await importDocument(this.store, doc, this.currentBook, this.activeBooks());
       const [books, notes] = await Promise.all([this.store.listNotebooks(), this.store.listNotes()]);
       this.setLibrary(books, notes);
       const first = this.notes.find((n) => n.id === res.notes[0]?.id);

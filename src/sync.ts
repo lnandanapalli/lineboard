@@ -43,6 +43,8 @@ export class SyncQueue {
   onRetry: (error: unknown, first: boolean) => void = () => {};
   private full = false;
   private readonly prefix: string;
+  /** Removes the window listeners when the queue is stopped (a stopped queue must not keep reacting). */
+  private listening = new AbortController();
 
   constructor(
     private store: Store,
@@ -50,11 +52,16 @@ export class SyncQueue {
   ) {
     this.prefix = key + ':';
     this.load();
-    window.addEventListener('online', () => this.wake?.());
+    const signal = this.listening.signal;
+    window.addEventListener('online', () => this.wake?.(), { signal });
     // Another tab queued or saved something: keep the count and the overlay current.
-    window.addEventListener('storage', (e) => {
-      if (e.key === null || e.key === this.key || e.key.startsWith(this.prefix)) this.load();
-    });
+    window.addEventListener(
+      'storage',
+      (e) => {
+        if (e.key === null || e.key === this.key || e.key.startsWith(this.prefix)) this.load();
+      },
+      { signal },
+    );
     if (this.entries.length) void this.run();
   }
 
@@ -121,6 +128,7 @@ export class SyncQueue {
   /** Stop saving (the app is being torn down); queued work stays persisted for the next queue. */
   stop() {
     this.stopped = true;
+    this.listening.abort();
     this.wake?.();
   }
 

@@ -149,3 +149,32 @@ test('signed in: until older notes’ picture uses are recorded, deleting remove
   await deleteForever(page, 'Old copy');
   await expect.poll(() => db.images!.size).toBe(0);
 });
+
+test('a damaged stroke in storage is left out instead of stopping the note from showing', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  await drag(cdp, geo.areaX + 50, stripY(geo, 0), geo.areaX + 200, stripY(geo, 0));
+  await expect.poll(() => savedStrokes(page)).toBe(1);
+  // Add rows a bug or another app could leave behind: no points, an odd count, NaN, a text box with
+  // the wrong number of points.
+  await page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('lb-local-strokes-'))!;
+    const list = JSON.parse(localStorage[k]);
+    const base = { note_id: list[0].note_id, color: '#000000', width: 3 };
+    list.push({ ...base, id: 'bad1', tool: 'pen', points: null }, { ...base, id: 'bad2', tool: 'pen', points: [1, 2] }, { ...base, id: 'bad3', tool: 'text', text: 'x', points: [1, 2, 0, 3] });
+    localStorage[k] = JSON.stringify(list);
+  });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.reload();
+  await attachBoard(page);
+  // The good stroke still draws (ink on the canvas) and nothing threw.
+  await expect
+    .poll(() => page.evaluate(() => {
+      const c = document.querySelectorAll<HTMLCanvasElement>('.canvas-area canvas')[1];
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i]) return true;
+      return false;
+    }))
+    .toBe(true);
+  expect(errors).toEqual([]);
+});
