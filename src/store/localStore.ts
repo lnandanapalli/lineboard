@@ -1,6 +1,6 @@
 import { decodeSnapshot, encodeSnapshot, type SnapStroke, type VersionMeta } from '../history';
 import { DEFAULT_NOTEBOOK_NAME, TRASH_NAME, type Flags, type Notebook, type NoteMeta, type Settings, type Stroke } from '../types';
-import { lsDel, lsGet, lsSet, uuid } from '../util';
+import { lsDel, lsGet, lsList, lsSet, uuid } from '../util';
 
 /**
  * Save to localStorage or fail loudly: a write the browser refused (storage full) must not look
@@ -70,13 +70,13 @@ export class LocalStore implements Store {
   readonly mode = 'local' as const;
 
   private notes(): NoteMeta[] {
-    return lsGet<NoteMeta[]>('lb-local-notes', []).map((n) => ({ ...n, notebook_id: n.notebook_id ?? null }));
+    return lsList<NoteMeta>('lb-local-notes').map((n) => ({ ...n, notebook_id: n.notebook_id ?? null }));
   }
   private saveNotes(n: NoteMeta[]) {
     put('lb-local-notes', n);
   }
   private notebooks(): Notebook[] {
-    return lsGet<Notebook[]>('lb-local-notebooks', []);
+    return lsList<Notebook>('lb-local-notebooks');
   }
   private saveNotebooks(n: Notebook[]) {
     put('lb-local-notebooks', n);
@@ -195,7 +195,7 @@ export class LocalStore implements Store {
     const notes = this.notes();
     for (const { note, strokes } of copied) {
       if (JSON.stringify(notes.find((n) => n.id === note.id)) !== JSON.stringify(note) ||
-          JSON.stringify(lsGet<Stroke[]>(this.strokesKey(note.id), [])) !== JSON.stringify(strokes)) {
+          JSON.stringify(lsList<Stroke>(this.strokesKey(note.id))) !== JSON.stringify(strokes)) {
         throw new Error('Local notes changed during sign-in.');
       }
     }
@@ -209,7 +209,7 @@ export class LocalStore implements Store {
   private async picturesOf(noteIds: string[]): Promise<Set<string>> {
     const out = new Set<string>();
     for (const id of noteIds) {
-      for (const s of lsGet<Stroke[]>(this.strokesKey(id), [])) if (s.tool === 'image' && s.text) out.add(s.text);
+      for (const s of lsList<Stroke>(this.strokesKey(id))) if (s.tool === 'image' && s.text) out.add(s.text);
       for (const v of await this.listVersions(id).catch(() => [])) {
         for (const s of await this.loadVersion(v).catch(() => [])) if (s.tool === 'image' && s.text) out.add(s.text);
       }
@@ -235,7 +235,7 @@ export class LocalStore implements Store {
     }
   }
   async loadStrokes(noteId: string) {
-    return lsGet<Stroke[]>(this.strokesKey(noteId), []);
+    return lsList<Stroke>(this.strokesKey(noteId));
   }
   async upsertStrokes(strokes: Stroke[]) {
     const byNote = new Map<string, Stroke[]>();
@@ -244,7 +244,7 @@ export class LocalStore implements Store {
     const known = new Set(this.notes().map((m) => m.id));
     if ([...byNote.keys()].some((id) => !known.has(id))) throw new GoneError('note');
     for (const [noteId, list] of byNote) {
-      const cur = lsGet<Stroke[]>(this.strokesKey(noteId), []);
+      const cur = lsList<Stroke>(this.strokesKey(noteId));
       const ids = new Set(list.map((s) => s.id));
       put(this.strokesKey(noteId), [...cur.filter((s) => !ids.has(s.id)), ...list]);
       this.touch(noteId);
@@ -253,7 +253,7 @@ export class LocalStore implements Store {
   async deleteStrokes(ids: string[]) {
     const set = new Set(ids);
     for (const m of this.notes()) {
-      const cur = lsGet<Stroke[]>(this.strokesKey(m.id), []);
+      const cur = lsList<Stroke>(this.strokesKey(m.id));
       const next = cur.filter((s) => !set.has(s.id));
       if (next.length !== cur.length) {
         put(this.strokesKey(m.id), next);
@@ -271,7 +271,7 @@ export class LocalStore implements Store {
   }
 
   async loadProfile(): Promise<Profile> {
-    const p = lsGet<Partial<Profile>>('lb-local-profile', {});
+    const p = lsGet<Partial<Profile> | null>('lb-local-profile', {}) ?? {};
     return { ...EMPTY_PROFILE, name: cleanName(p.name), picture: typeof p.picture === 'string' ? p.picture : null, pictureType: p.pictureType ?? null };
   }
   async saveProfile(change: { name?: string; picture?: Blob | null }): Promise<Profile> {

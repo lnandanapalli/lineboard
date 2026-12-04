@@ -43,7 +43,9 @@ export class VersionRecorder {
     /** A note's current strokes; null while they cannot be known (still loading). */
     private strokesOf: (noteId: string) => Promise<Stroke[] | null>,
   ) {
-    this.state = { dirty: {}, hash: {}, ...lsGet<Partial<RecorderState>>(key, {}) };
+    const saved = lsGet<Partial<RecorderState> | null>(key, {});
+    const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    this.state = { ...obj(saved), dirty: obj(saved?.dirty), hash: obj(saved?.hash) } as RecorderState;
     this.enabled = (store.supportsHistory?.() ?? Promise.resolve(true)).catch(() => false);
   }
 

@@ -1,3 +1,4 @@
+import { cutUnits } from './util';
 import { config } from './config';
 import { isAuthSessionMissingError, type Factor, type SupabaseClient } from '@supabase/supabase-js';
 
@@ -317,11 +318,11 @@ export class AccountSecurity {
   async addPasskey(name: string) {
     const { data, error } = await this.sb.auth.registerPasskey();
     if (error) fail(error, 'Could not add the passkey');
-    if (name && data?.id) await this.sb.auth.passkey.update({ passkeyId: data.id, friendlyName: name.slice(0, 120) });
+    if (name && data?.id) await this.sb.auth.passkey.update({ passkeyId: data.id, friendlyName: cutUnits(name, 120) });
   }
 
   async renamePasskey(id: string, name: string) {
-    const { error } = await this.sb.auth.passkey.update({ passkeyId: id, friendlyName: name.slice(0, 120) });
+    const { error } = await this.sb.auth.passkey.update({ passkeyId: id, friendlyName: cutUnits(name, 120) });
     if (error) fail(error, 'Could not rename the passkey');
   }
 

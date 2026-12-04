@@ -178,3 +178,28 @@ test('a damaged stroke in storage is left out instead of stopping the note from 
     .toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('damaged lists in the device’s storage read as empty instead of stopping the app from opening', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  await drag(cdp, geo.areaX + 50, stripY(geo, 0), geo.areaX + 200, stripY(geo, 0));
+  await expect.poll(() => savedStrokes(page)).toBe(1);
+  await page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('lb-local-strokes-'))!;
+    localStorage[k] = JSON.stringify({ not: 'a list' });
+    localStorage['lb-local-notes'] = '"damaged"';
+    localStorage['lb-local-profile'] = 'null';
+    for (const key of Object.keys(localStorage)) if (key.startsWith('lb-history')) localStorage[key] = JSON.stringify({ dirty: null, hash: 7 });
+    localStorage['lb-orientation'] = JSON.stringify({ manual: true, rotation: 45 });
+  });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.reload();
+  const board = await attachBoard(page);
+  await expect(page.locator('html')).not.toHaveAttribute('data-rotation', /.*/);
+  // Still usable: new ink draws and is saved.
+  await drag(board.cdp, board.geo.areaX + 50, stripY(board.geo, 0), board.geo.areaX + 200, stripY(board.geo, 0));
+  await expect
+    .poll(() => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('lb-local-strokes-')).reduce((n, k) => n + (Array.isArray(JSON.parse(localStorage[k])) ? JSON.parse(localStorage[k]).length : 0), 0)))
+    .toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});

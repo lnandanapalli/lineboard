@@ -276,8 +276,11 @@ export class App {
     } catch (e) {
       console.error(e);
     }
+    // A setting changed just before signing out is saved now, not lost.
+    this.saveSettingsDebounced.flush();
     this.abort.abort();
     this.historyPanel?.close();
+    this.board?.destroy();
     this.history.stop();
     this.queue.stop();
     if (this.appEl) detachOrientation(this.appEl);

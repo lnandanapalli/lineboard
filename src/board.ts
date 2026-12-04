@@ -1,5 +1,5 @@
 import type { Settings, Stroke, Tool } from './types';
-import { uuid } from './util';
+import { cutUnits, uuid } from './util';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
@@ -438,9 +438,19 @@ export class Board {
     this.applyMarginSide();
     this.bindInput();
     // Text measured while its font was still loading is measured again once it arrives.
-    document.fonts?.addEventListener?.('loadingdone', () => this.remeasureText());
-    new ResizeObserver(() => this.resize()).observe(this.area);
+    document.fonts?.addEventListener?.('loadingdone', this.onFonts);
+    this.resizer.observe(this.area);
     this.resize();
+  }
+
+  private onFonts = () => this.remeasureText();
+  private resizer = new ResizeObserver(() => this.resize());
+
+  /** The app is going away (signed out, locked): let go of what outlives the page's elements. */
+  destroy() {
+    document.fonts?.removeEventListener?.('loadingdone', this.onFonts);
+    this.resizer.disconnect();
+    this.dropImages([]);
   }
 
   // ----------------------------- public API -----------------------------
@@ -1627,7 +1637,7 @@ export class Board {
     if (!ed) return;
     // The database keeps up to MAX_TEXT characters per box; never send more (it would be refused,
     // and an edit would already have queued the old box's removal).
-    const text = ed.el.value.replace(/\s+$/, '').slice(0, MAX_TEXT);
+    const text = cutUnits(ed.el.value.replace(/\s+$/, ''), MAX_TEXT);
     this.closeEditor();
     const old = ed.original;
     const style = cleanStyle(ed.style);

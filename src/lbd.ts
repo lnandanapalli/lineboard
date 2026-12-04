@@ -3,7 +3,7 @@ import { prepareImage } from './images';
 import type { Store } from './store/store';
 import { cleanStyle, isPlain } from './textStyle';
 import type { Notebook, NoteMeta, Stroke } from './types';
-import { uuid } from './util';
+import { cutUnits, uuid } from './util';
 import { isZip, unzip, zip, zipNames, ZipError, type UnzipBudget, type ZipEntry } from './zip';
 
 /**
@@ -73,7 +73,7 @@ export interface LbdDocument {
 const PICTURE_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg' };
 
 /** A file name from a title: no path characters, not too long. */
-export const fileName = (title: string, ext = LBD_EXT) => (title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Untitled') + ext;
+export const fileName = (title: string, ext = LBD_EXT) => (cutUnits(title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim(), 80) || 'Untitled') + ext;
 
 /**
  * Build an .lbd from notebooks and their notes. `pending` applies changes not yet saved (the sync
