@@ -259,18 +259,9 @@ function Swatches({ app }: { app: App }) {
       {Array.from({ length: slots - list.length }, (_, i) => (
         <span key={'slot' + i} className="swatch-slot" aria-hidden="true" />
       ))}
-      <label className="swatch-more" title="Custom colour">
-        <input
-          type="color"
-          className="color-input"
-          aria-label="Custom colour"
-          tabIndex={-1}
-          disabled={off}
-          value={/^#[0-9a-f]{6}$/i.test(color) ? color : '#000000'}
-          onChange={(e) => app.pickColor(e.target.value)}
-        />
+      <button className="swatch-more" type="button" title="Custom colour" aria-label="Custom colour" aria-haspopup="dialog" aria-expanded="false" disabled={off} onClick={(e) => app.openColorPicker(e.currentTarget)}>
         <Svg icon={icons.plus} />
-      </label>
+      </button>
     </div>
   );
 }

@@ -12,7 +12,7 @@ const strokes = (page: Page) =>
 async function chooseTheme(page: Page, label: string) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.locator('.settings-tab', { hasText: 'Page & writing' }).click();
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption({ label });
+  await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: label }).click();
   await page.locator('.settings-close').click();
 }
 

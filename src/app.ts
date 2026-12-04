@@ -9,7 +9,7 @@ import { prepareImage } from './images';
 import { withDefaults, type AppUser, type BoardMode, type Flags, type Notebook, type NoteMeta, type Settings, type Stroke, type Tool, DEFAULT_NOTEBOOK_NAME, TRASH_DAYS } from './types';
 import { actionMenu, closeOpenMenu, popover } from './ui/overlays';
 import { createElement } from 'react';
-import { ExportMenu, ShapePalette, SizePicker } from './ui/ToolPopovers';
+import { ColorPicker, ExportMenu, ShapePalette, SizePicker } from './ui/ToolPopovers';
 import { attachOrientation, detachOrientation, orientation } from './orientation';
 import { debounce, h, lsGet, lsSet, uuid } from './util';
 import { dialog } from './ui/overlays';
@@ -268,16 +268,19 @@ export class App {
   }
 
   /** Tear down before switching user. */
-  destroy() {
+  destroy(opts: { discard?: boolean } = {}) {
     // A text box still being typed goes into the save queue first: a stopped queue takes nothing.
-    try {
-      this.board?.finishText();
-      if (this.current && this.loadedNote === this.current.id) this.history.leave(this.current.id, this.board.allStrokes());
-    } catch (e) {
-      console.error(e);
+    // Not when the account was just deleted (`discard`): there is nowhere left to save to.
+    if (!opts.discard) {
+      try {
+        this.board?.finishText();
+        if (this.current && this.loadedNote === this.current.id) this.history.leave(this.current.id, this.board.allStrokes());
+      } catch (e) {
+        console.error(e);
+      }
+      // A setting changed just before signing out is saved now, not lost.
+      this.saveSettingsDebounced.flush();
     }
-    // A setting changed just before signing out is saved now, not lost.
-    this.saveSettingsDebounced.flush();
     this.abort.abort();
     this.historyPanel?.close();
     this.board?.destroy();
@@ -701,6 +704,12 @@ export class App {
   }
 
   /** The size picker, under its toolbar button (`anchor`). */
+  /** More colours than the toolbar's: a grid and an exact colour, drawn by the app. */
+  openColorPicker(anchor: HTMLElement) {
+    if (anchor.getAttribute('aria-expanded') === 'true') return void closeOpenMenu();
+    const { close } = popover(anchor, createElement(ColorPicker, { app: this, current: this.toolState().color, close: () => close() }), { label: 'Custom colour' });
+  }
+
   openSizePicker(anchor: HTMLElement) {
     if (anchor.getAttribute('aria-expanded') === 'true') return void closeOpenMenu();
     popover(anchor, createElement(SizePicker, { app: this }), { label: `${this.sizeName} size` });

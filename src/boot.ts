@@ -81,8 +81,9 @@ export function boot() {
     // Undefined means auth has not finished restoring the saved session yet.
     let activeSession: Session | null | undefined;
 
-    const clearApp = () => {
-      app?.destroy();
+    /** Take the app down. `discard`: the account is gone, so save nothing on the way out. */
+    const clearApp = (discard = false) => {
+      app?.destroy({ discard });
       app = null;
     };
 
@@ -273,7 +274,7 @@ export function boot() {
       if (current !== uid) return; // signed out meanwhile
       const onAccountDeleted = async () => {
         current = null;
-        clearApp();
+        clearApp(true);
         await vault.lock().catch(() => {}); // forget the encryption key on this device
         // Forget this account's copies on the device: settings, the save queue, last note...
         try {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Factor } from '@supabase/supabase-js';
 import { MAX_PASSWORD, MIN_PASSWORD } from '../limits';
 import { AccountError, describeDevice, passkeysSupported, type AccountSecurity, type DeviceSession } from '../account';
-import { dialog } from './overlays';
+import { ChoiceList, dialog } from './overlays';
 import { toast } from './Toast';
 import { Card } from './Card';
 import { useCaptcha, CaptchaSlot } from './captcha';
@@ -357,20 +357,18 @@ function ConfirmPassword({ heading, why, email, account, cancel, next }: { headi
   );
 }
 
+/** The authenticators to choose from (two with the same name are told apart by number). */
+const factorOptions = (factors: Factor[]) =>
+  factors.map((f, i) => ({ value: f.id, label: (f.friendly_name || 'Authenticator app') + (factors.some((g, j) => j !== i && (g.friendly_name || 'Authenticator app') === (f.friendly_name || 'Authenticator app')) ? ` (${i + 1})` : '') }));
+
 /** With more than one authenticator, which one the code comes from (a lost first one must not lock the user out). */
 function FactorPick({ factors, value, set }: { factors: Factor[]; value: string; set: (id: string) => void }) {
   if (factors.length < 2) return null;
   return (
-    <label className="enc-field">
+    <div className="enc-field">
       <span>Authenticator</span>
-      <select className="dlg-input" aria-label="Authenticator" value={value} onChange={(e) => set(e.target.value)}>
-        {factors.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.friendly_name || 'Authenticator app'}
-          </option>
-        ))}
-      </select>
-    </label>
+      <ChoiceList label="Authenticator" options={factorOptions(factors)} value={value} onChange={set} />
+    </div>
   );
 }
 
@@ -641,16 +639,10 @@ export function SecondStepScreen({ account, factors, signOut, done }: { account:
           <CardHead title="Two-step verification." text="Enter the 6-digit code from your authenticator app." />
           <StepForm className="auth-form" onSubmit={() => go(code)}>
             {factors.length > 1 && (
-              <label>
+              <div className="choice-field">
                 Authenticator
-                <select className="dlg-input" aria-label="Authenticator" value={factorId} onChange={(e) => setFactorId(e.target.value)}>
-                  {factors.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.friendly_name || 'Authenticator app'}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <ChoiceList label="Authenticator" options={factorOptions(factors)} value={factorId} onChange={setFactorId} />
+              </div>
             )}
             <label>
               Code

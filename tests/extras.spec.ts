@@ -1,5 +1,5 @@
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
-import { PEN, drag, expectStrokes, send, setup, stripY, tp } from './helpers';
+import { PEN, drag, expectStrokes, send, setup, stripY, tp, pickCustomColour } from './helpers';
 
 /** Select (lasso, move, duplicate, delete), custom colours and whiteboard paper. */
 
@@ -77,7 +77,7 @@ test('a tap with the select tool picks the stroke under it', async ({ page }) =>
 
 test('a custom colour is used for new ink and shows as a swatch', async ({ page }) => {
   const { cdp, geo } = await setup(page);
-  await page.locator('.color-input').fill('#14b8a6');
+  await pickCustomColour(page, '#14b8a6');
   await expect(page.locator('.swatch.active')).toHaveAttribute('title', '#14b8a6');
   await drag(cdp, geo.areaX + 100, stripY(geo, 0), geo.areaX + 300, stripY(geo, 0));
   await expect.poll(async () => (await strokes(page))[0]?.color).toBe('#14b8a6');
@@ -87,7 +87,7 @@ test('the whiteboard paper is a saved setting', async ({ page }) => {
   await setup(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.locator('.settings-tab', { hasText: 'Page & writing' }).click();
-  await page.getByLabel('Free whiteboard paper').selectOption('grid');
+  await page.getByRole('radiogroup', { name: 'Free whiteboard paper' }).getByRole('radio', { name: 'Grid' }).click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('lb-settings-local')!).paper)).toBe('grid');
 });
 

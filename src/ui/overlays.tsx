@@ -198,13 +198,7 @@ function Dialog({ opts, done }: { opts: DialogOptions; done: (v: string | null) 
         {opts.message && <p>{opts.message}</p>}
         {opts.input !== undefined && <input ref={field} type="text" className="dlg-input" value={text} maxLength={opts.maxLength} onChange={(e) => setText(e.target.value)} />}
         {opts.choices && (
-          <select className="dlg-input" value={choice} onChange={(e) => setChoice(e.target.value)}>
-            {opts.choices.map((c) => (
-              <option key={c.value} value={c.value}>
-                {c.label}
-              </option>
-            ))}
-          </select>
+          <ChoiceList label={opts.title} options={opts.choices} value={choice} onChange={setChoice} />
         )}
         {opts.check && (
           <label className="dlg-check">
@@ -446,6 +440,44 @@ export function Dropdown<T extends string>(props: {
 
 
 /** An ⓘ button that explains something in a small popup. Safe inside a <label>. */
+/**
+ * Pick one of a few options, drawn by the app itself: a list of buttons (or a row, for short
+ * ones). Used instead of <select>, whose menu the browser draws as a system popup (on Android an
+ * old-style list that does not fit the app, and looks broken in the home-screen app).
+ * Arrow keys move the choice, like radio buttons.
+ */
+export function ChoiceList<T extends string>({ label, options, value, onChange, row }: { label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; row?: boolean }) {
+  const list = useRef<HTMLDivElement>(null);
+  const current = options.some((o) => o.value === value) ? value : options[0]?.value;
+  return (
+    <div
+      ref={list}
+      className={'choice-list' + (row ? ' row' : '')}
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={(e) => {
+        const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
+        if (!step || !options.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const i = options.findIndex((o) => o.value === current);
+        const next = options[(i + step + options.length) % options.length];
+        onChange(next.value);
+        requestAnimationFrame(() => list.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+      }}
+    >
+      {options.map((o) => {
+        const on = o.value === current;
+        return (
+          <button key={o.value} type="button" role="radio" aria-checked={on} tabIndex={on ? 0 : -1} className={'choice' + (on ? ' on' : '')} onClick={() => onChange(o.value)}>
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function InfoButton({ topic, text }: { topic: string; text: string }) {
   return (
     <button

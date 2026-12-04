@@ -77,3 +77,10 @@ export async function savesDone(page: Page) {
     .poll(() => page.evaluate(() => Object.keys(localStorage).filter((k) => /^lb-queue-[^:]+:/.test(k)).length))
     .toBe(0);
 }
+
+/** Choose an exact colour with the toolbar's custom colour picker. */
+export async function pickCustomColour(page: Page, hex: string) {
+  await page.getByRole('button', { name: 'Custom colour' }).click();
+  await page.getByLabel('Hex colour').fill(hex);
+  await page.locator('.color-hex').getByRole('button', { name: 'Use' }).click();
+}
