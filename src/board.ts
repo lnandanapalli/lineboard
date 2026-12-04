@@ -151,6 +151,20 @@ function scaled(s: Stroke, ax: number, ay: number, f: number): Stroke {
 }
 
 /** A copy of a stroke moved by (dx, dy); `id` defaults to the same one. */
+/**
+ * Which stroke is drawn first (further back): the older one, as stored strokes are loaded. Moving,
+ * resizing or restyling keeps a stroke's age, so it keeps its place in the stack (like other
+ * whiteboards, where only "bring to front" changes it); new strokes and copies are on top.
+ * Times are compared as instants: the server may write the same time in another form.
+ */
+function strokeTime(s: Stroke): number {
+  const t = Date.parse(s.created_at ?? '');
+  return Number.isFinite(t) ? t : 0;
+}
+function stackOrder(a: Stroke, b: Stroke): number {
+  return strokeTime(a) - strokeTime(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 function moved(s: Stroke, dx: number, dy: number, id = s.id): Stroke {
   const p = s.points.slice();
   // Every kind keeps x, y, p triples (text: its corner; pictures: two corners), so one loop moves all.
@@ -472,7 +486,9 @@ export class Board {
     this.area.dataset.note = noteId; // which note the board shows (tests wait for it)
     this.strokes = [];
     this.byId.clear();
-    for (const s of strokes) if (drawable(s)) this.cache(s);
+    // In stacking order, whatever order storage handed them over in (this device's storage keeps
+    // a changed stroke at the end of its list).
+    for (const s of [...strokes].sort(stackOrder)) if (drawable(s)) this.cache(s);
     if (sameNote) {
       // Keep the place on the page, and point an edit at the freshly loaded copy of its text box.
       const ed = this.editor!;
@@ -661,9 +677,16 @@ export class Board {
 
   private cache(s: Stroke): Cached {
     const c = this.measure(s);
-    this.strokes.push(c);
-    this.byId.set(s.id, c);
+    this.place(c);
     return c;
+  }
+
+  /** Put a stroke into the stack at its place by age (usually the top: new strokes are the newest). */
+  private place(c: Cached) {
+    let i = this.strokes.length;
+    while (i > 0 && stackOrder(c.s, this.strokes[i - 1].s) < 0) i--;
+    this.strokes.splice(i, 0, c);
+    this.byId.set(c.s.id, c);
   }
 
   /** A stroke's bounds and drawing data. */
@@ -1929,8 +1952,12 @@ export class Board {
 
   duplicateSelection() {
     if (!this.selection.size) return;
-    const copies = [...this.selection].map((c) => moved(c.s, 24, 24, uuid()));
-    for (const s of copies) s.created_at = new Date().toISOString();
+    // Copies go on top, in the same order as their originals (a millisecond apart, so that order holds).
+    const now = Date.now();
+    const copies = [...this.selection]
+      .map((c) => c.s)
+      .sort(stackOrder)
+      .map((s, i) => ({ ...moved(s, 24, 24, uuid()), created_at: new Date(now + i).toISOString() }));
     this.selection = new Set(copies.map((s) => this.cache(s)));
     this.invalidate('ink', 'bg', 'live', 'margin');
     this.cb.onStrokesAdded(copies);
@@ -1992,10 +2019,7 @@ export class Board {
     this.active = null;
     if (a.kind === 'erase' && a.erased.length) {
       // Palm or cancel during erase: put the strokes back.
-      for (const c of a.erased) {
-        this.strokes.push(c);
-        this.byId.set(c.s.id, c);
-      }
+      for (const c of a.erased) this.place(c);
       this.invalidate('ink');
     }
     this.invalidate('live');
