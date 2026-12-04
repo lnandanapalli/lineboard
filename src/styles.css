@@ -625,12 +625,20 @@ html[data-rotation="90"] .settings-modal, html[data-rotation="270"] .settings-mo
 /* ----- Text boxes being typed (see Board.openEditor) ----- */
 .text-editor {
   position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; outline: 1.5px dashed var(--accent); outline-offset: 3px;
-  background: var(--editor-bg); resize: none; overflow: hidden; white-space: pre; touch-action: auto;
+  background: var(--editor-bg); resize: none; overflow: hidden; white-space: pre; overflow-wrap: normal; word-break: normal; touch-action: auto;
   min-width: 1em;
 }
 
 .text-frame { position: absolute; z-index: 2; cursor: move; touch-action: none; border-radius: 6px; }
 @media (hover: hover) { .text-frame:hover { background: rgba(37, 99, 235, 0.07); } }
+/* Its left and right edges set the box's width: the usual resize cursor, and a grip to grab on touch. */
+.text-resize { position: absolute; top: 0; bottom: 0; width: 16px; cursor: ew-resize; touch-action: none; }
+.text-resize.l { left: 0; }
+.text-resize.r { right: 0; }
+.text-resize::after {
+  content: ''; position: absolute; left: 5px; top: 50%; width: 6px; height: 28px; max-height: calc(100% - 24px); transform: translateY(-50%);
+  border-radius: 3px; background: var(--panel); border: 1.5px solid var(--accent); box-sizing: border-box;
+}
 
 /* ----- Text format bar (above a text box being typed, or selected text boxes) ----- */
 .text-bar {

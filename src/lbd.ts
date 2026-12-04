@@ -206,6 +206,7 @@ function readStroke(raw: unknown, pictures: Map<string, Blob>): LbdStroke | null
   }
   const color = r.color;
   if (typeof color !== 'string' || !COLOR.test(color)) return null;
+  if (tool === 'text' && pts.length !== 3 && pts.length !== 6) return null;
   if (tool === 'text') return { ...base, color, text: str(r.text, 10_000), ...(isPlain(r.font as Stroke['font']) ? {} : { font: cleanStyle(r.font) }) };
   return { ...base, color, ...(r.dash === 'dashed' || r.dash === 'dotted' ? { dash: r.dash } : {}) };
 }
