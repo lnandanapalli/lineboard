@@ -105,6 +105,9 @@ export async function zip(files: ZipEntry[], type = 'application/zip', date = ne
     offset += 30 + name.length + body.length;
   }
   const cdSize = central.reduce((n, p) => n + p.length, 0);
+  // Past these the counts and offsets no longer fit (zip64 would be needed): refuse rather than
+  // write an archive that cannot be opened.
+  if (files.length > 0xfffe || offset + cdSize > 0xfffffffe) throw new ZipError('Too much to put in one file. Export fewer notes at a time.');
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 0x06054b50, true);
   end.setUint16(8, files.length, true);

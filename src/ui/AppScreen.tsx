@@ -337,7 +337,8 @@ function SignInButton({ app, where }: { app: App; where: 'toolbar' | 'sidebar' }
 function Sidebar({ app, inert }: { app: App; inert: boolean }) {
   const el = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (el.current) attachNameTips(el.current, '.note-title, .book-title, .book-name');
+    // On unmount (signing out, say), a name tip still showing goes too.
+    if (el.current) return attachNameTips(el.current, '.note-title, .book-title, .book-name');
   }, []);
   const local = app.store.mode === 'local';
   return (

@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { TEST_STORAGE } from './storageState';
 import { attachBoard, drag, stripY } from './helpers';
-import { mockSupabase, type MockDb } from './mockSupabase';
+import { mockSupabase, USER_ID, type MockDb } from './mockSupabase';
 
 /** Optional end-to-end encryption: turning it on, unlocking on another device, recovery, turning it off. */
 
@@ -140,10 +140,14 @@ test('a device that lost both secrets can start over with an empty account', asy
   await other.getByRole('button', { name: 'Lost both?' }).click();
   await other.getByRole('button', { name: 'Delete my notes and start over' }).click();
   await expect(other.locator('.enc-error')).toContainText('Type DELETE');
+  // Pictures encrypted with the lost keys: nobody can read them, so they go too (they count against the quota).
+  db.images ??= new Map();
+  db.images.set(`${USER_ID}/lost-picture`, { body: Buffer.from('sealed'), type: 'application/octet-stream' });
   await other.getByLabel('Type DELETE to confirm').fill('DELETE');
   await other.getByRole('button', { name: 'Delete my notes and start over' }).click();
   await expect(other.locator('.canvas-area canvas.live')).toBeVisible();
   expect(db.keys).toBeNull();
+  expect([...db.images.keys()]).toEqual([]);
   // A fresh, readable default notebook.
   await expect.poll(() => db.notebooks.map((b) => b.name).sort()).toEqual(['My Notebook', 'Trash']);
 });
@@ -291,4 +295,22 @@ test('signed out from another device: the key remembered on this device is forgo
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page).toHaveURL(/\/login$/);
   await expect.poll(remembered).toBe(0);
+});
+
+test('changing the passphrase never overwrites keys that were replaced on another device', async ({ page }) => {
+  const db = await mockSupabase(page);
+  await signIn(page);
+  await attachBoard(page);
+  await enableEncryption(page);
+  // Meanwhile, another device started over and made new keys: this device's copy of the row is stale.
+  const replaced = { ...db.keys!, key_id: crypto.randomUUID(), pass_wrapped: 'made-elsewhere' };
+  db.keys = replaced;
+  await page.getByRole('button', { name: 'Change passphrase' }).click();
+  const dlg = page.locator('dialog[open]', { hasText: 'Change encryption passphrase' });
+  await dlg.getByLabel('Current passphrase').fill(PASS);
+  await dlg.getByLabel('New passphrase').fill('another long passphrase');
+  await dlg.getByLabel('Type the new one again').fill('another long passphrase');
+  await dlg.getByRole('button', { name: 'Change passphrase' }).click();
+  await expect(dlg.locator('.enc-error')).toContainText('changed on another device');
+  expect(db.keys).toEqual(replaced);
 });

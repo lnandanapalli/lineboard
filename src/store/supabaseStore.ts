@@ -1073,5 +1073,25 @@ export class SupabaseStore implements Store {
     check(error);
     const { error: ne } = await this.sb.from('notes').delete().eq('user_id', this.userId);
     check(ne);
+    // The pictures (and the profile picture) were encrypted with the lost keys too: nothing can read
+    // them, and they would still count against the account's picture quota.
+    const bucket = this.sb.storage.from(IMAGE_BUCKET);
+    for (let round = 0; round < 1000; round++) {
+      const { data, error } = await bucket.list(this.userId, { limit: 1000 });
+      if (error) {
+        if (/bucket not found/i.test(error.message ?? '')) break; // pictures were never set up
+        throw imageError(error);
+      }
+      const names = (data ?? []).filter((f) => f.name && f.id !== null).map((f) => `${this.userId}/${f.name}`);
+      if (!names.length) break;
+      const { data: removed, error: re } = await bucket.remove(names);
+      if (re) throw imageError(re);
+      if (!removed?.length) throw new StoreError('Could not remove the pictures of the deleted notes.', false);
+    }
+    const profile = await this.loadProfile();
+    if (profile.picture) {
+      const { error: pe } = await this.sb.auth.updateUser({ data: { picture: null, picture_type: null } });
+      if (pe) throw new StoreError(pe.message, false);
+    }
   }
 }

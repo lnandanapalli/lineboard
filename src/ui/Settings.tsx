@@ -316,6 +316,8 @@ function ProfileCard({ host }: { host: SettingsHost }) {
               hidden
               onChange={(e) => {
                 const f = e.target.files?.[0];
+                // Cleared, so picking the same file again (after removing it, say) still counts as a change.
+                e.target.value = '';
                 if (f) void run('pick', () => host.changeProfile({ picture: f }));
               }}
             />
@@ -499,9 +501,14 @@ function TrashList({ host, refresh }: { host: SettingsHost; refresh: () => void 
         disabled={restoring === id}
         onClick={async () => {
           setRestoring(id);
-          await host.restoreTrashed(kind, id);
-          setRestoring(null);
-          refresh();
+          try {
+            await host.restoreTrashed(kind, id);
+          } catch (e) {
+            toast('Restore failed: ' + (e as Error).message, 'error');
+          } finally {
+            setRestoring(null);
+            refresh();
+          }
         }}
       >
         {kind === 'note' ? 'Restore…' : 'Restore'}
@@ -568,9 +575,14 @@ function ArchivedList({ host, refresh }: { host: SettingsHost; refresh: () => vo
         disabled={restoring === id}
         onClick={async () => {
           setRestoring(id);
-          await host.unarchive(kind, id);
-          setRestoring(null);
-          refresh();
+          try {
+            await host.unarchive(kind, id);
+          } catch (e) {
+            toast('Restore failed: ' + (e as Error).message, 'error');
+          } finally {
+            setRestoring(null);
+            refresh();
+          }
         }}
       >
         Restore

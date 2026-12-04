@@ -222,12 +222,15 @@ export class HistoryPanel {
       message: `The note goes back to how it was ${v.name ? `in "${v.name}" (${when})` : `on ${when}`}. Nothing is lost: how it is now stays in the history, and you can undo the restore.`,
       ok: 'Restore',
     });
-    if (!ok) return;
+    // The panel closed meanwhile (signed out, locked): change nothing.
+    if (!ok || this.closed) return;
     const target = await this.snap(v);
+    if (this.closed) return;
     const recorder = this.host.recorder;
     const live = this.host.board.allStrokes();
     // Keep the current state in the history first, if it is not there yet.
     if (await this.currentIsNew()) await recorder.save(this.note.id, { strokes: live.map(toSnap) });
+    if (this.closed) return;
     const plan = restorePlan(live, target);
     this.close();
     this.host.replaceStrokes(
@@ -242,7 +245,7 @@ export class HistoryPanel {
     const when = v ? whenFmt.format(new Date(v.created_at)) : null;
     const keep = { label: v ? 'Keep the history up to this version' : 'Keep the history', value: false, hint: 'Otherwise the copy starts with no earlier versions.' };
     const title = await dialog({ title: v ? 'Copy this version' : 'Copy this note', message: v ? `A new note with the content from ${when}.` : 'A new note with the same content.', input: clip(`${this.note.title || 'Untitled'} (copy)`, MAX_NOTE_TITLE), ok: 'Make a copy', check: keep, maxLength: MAX_NOTE_TITLE });
-    if (title === null) return;
+    if (title === null || this.closed) return;
     const strokes = v ? await this.snap(v) : this.host.board.allStrokes().map(toSnap);
     const copy = await this.host.createNote(this.note, clip(title, MAX_NOTE_TITLE) || 'Untitled', strokes.map((s) => fromSnap(s, '', uuid())));
     if (keep.value) {
@@ -259,6 +262,7 @@ export class HistoryPanel {
       if (older.length) await this.host.recorder.remember(copy.id, await this.snap(older[older.length - 1]));
       if (!v && (await this.currentIsNew())) await this.host.recorder.save(copy.id, { strokes });
     }
+    if (this.closed) return;
     this.close();
     await this.host.openNote(copy);
     toast(keep.value ? 'Copied, with its history.' : 'Copied.');

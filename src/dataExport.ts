@@ -27,7 +27,8 @@ export async function buildExport(
   const { blob: lbd, missingPictures } = await buildLbd(store, groups, pending, undefined, true);
 
   const profile = await store.loadProfile().catch(() => null);
-  const picture = profile ? await store.loadProfilePicture(profile) : null;
+  // A profile picture that cannot be read (missing file, say) does not stop the export of everything else.
+  const picture = profile ? await store.loadProfilePicture(profile).catch(() => null) : null;
   const pictureName = picture ? `profile-picture.${picture.type === 'image/png' ? 'png' : 'jpg'}` : null;
   const account = {
     format: 'lineboard-account',

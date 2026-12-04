@@ -72,7 +72,8 @@ export class PalmLearner {
     this.misses = [...this.misses.filter((t) => now - t < MISS_WINDOW_MS), now];
     if (this.misses.length < MISSES_TO_RELEARN) return false;
     this.reset();
-    this.cap = Math.round(Math.min(MAX_LIMIT, Math.max(LEARN_LIMIT, size * 1.3 + 6)));
+    // A size the device did not report (NaN) must not turn the limit into NaN, which no touch would pass.
+    if (Number.isFinite(size)) this.cap = Math.round(Math.min(MAX_LIMIT, Math.max(LEARN_LIMIT, size * 1.3 + 6)));
     return true;
   }
 

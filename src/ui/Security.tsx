@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Factor } from '@supabase/supabase-js';
 import { MAX_PASSWORD, MIN_PASSWORD } from '../limits';
 import { AccountError, describeDevice, passkeysSupported, type AccountSecurity, type DeviceSession } from '../account';
@@ -321,7 +321,7 @@ function ConfirmFlow(p: { account: AccountSecurity; email: string | null; why: s
       />
     );
   const n = p.needPassword ? 2 : 1;
-  return <ConfirmCode key="code" heading={heading(n)} text={(n > 1 ? 'Two-step verification is on, so a code is needed as well. ' : p.why + ' ') + 'Enter the 6-digit code from your authenticator app.'} account={account} factor={factors[0]} cancel={ctl.close} next={confirmed} />;
+  return <ConfirmCode key="code" heading={heading(n)} text={(n > 1 ? 'Two-step verification is on, so a code is needed as well. ' : p.why + ' ') + 'Enter the 6-digit code from your authenticator app.'} account={account} factors={factors} cancel={ctl.close} next={confirmed} />;
 }
 
 function ConfirmPassword({ heading, why, email, account, cancel, next }: { heading: React.ReactNode; why: string; email: string | null; account: AccountSecurity; cancel: () => void; next: () => void }) {
@@ -357,8 +357,26 @@ function ConfirmPassword({ heading, why, email, account, cancel, next }: { headi
   );
 }
 
-function ConfirmCode({ heading, text, account, factor, cancel, next }: { heading: React.ReactNode; text: string; account: AccountSecurity; factor: Factor; cancel: () => void; next: () => void }) {
+/** With more than one authenticator, which one the code comes from (a lost first one must not lock the user out). */
+function FactorPick({ factors, value, set }: { factors: Factor[]; value: string; set: (id: string) => void }) {
+  if (factors.length < 2) return null;
+  return (
+    <label className="enc-field">
+      <span>Authenticator</span>
+      <select className="dlg-input" aria-label="Authenticator" value={value} onChange={(e) => set(e.target.value)}>
+        {factors.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.friendly_name || 'Authenticator app'}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function ConfirmCode({ heading, text, account, factors, cancel, next }: { heading: React.ReactNode; text: string; account: AccountSecurity; factors: Factor[]; cancel: () => void; next: () => void }) {
   const [code, setCode] = useState('');
+  const [factorId, setFactorId] = useState(factors[0]?.id ?? '');
   const a = useAction();
   return (
     <Step>
@@ -369,11 +387,12 @@ function ConfirmCode({ heading, text, account, factor, cancel, next }: { heading
           const problem = codeProblem(code);
           if (problem) return a.setErr(problem);
           void a.run('Checking...', async () => {
-            await account.confirmWithCode(factor.id, code);
+            await account.confirmWithCode(factorId, code);
             next();
           });
         }}
       >
+        <FactorPick factors={factors} value={factorId} set={setFactorId} />
         <Field label="6-digit code">
           <CodeInput value={code} set={setCode} />
         </Field>
@@ -402,6 +421,9 @@ function ChangePassword({ account, email, factors, ctl }: { account: AccountSecu
   const [others, setOthers] = useState(true);
   const [code, setCode] = useState('');
   const [totp, setTotp] = useState('');
+  const [factorId, setFactorId] = useState(factors[0]?.id ?? '');
+  /** The authenticator code already accepted in this dialog: a code works only once, so a retry does not send it again. */
+  const verified = useRef(false);
   /** Accounts without a password (email link / passkey sign-up) confirm with an emailed code instead. */
   const [byEmail, setByEmail] = useState(false);
   const captcha = useCaptcha();
@@ -415,10 +437,13 @@ function ChangePassword({ account, email, factors, ctl }: { account: AccountSecu
     if (p1.length > MAX_PASSWORD) return a.setErr(`Use at most ${MAX_PASSWORD} characters.`);
     if (p1 !== p2) return a.setErr('The two new passwords do not match.');
     if (byEmail && !/^\d{6,10}$/.test(cleanCode(code))) return a.setErr('Enter the code from the email.');
-    const totpProblem = factors.length ? codeProblem(totp) : null;
+    const totpProblem = factors.length && !verified.current ? codeProblem(totp) : null;
     if (totpProblem) return a.setErr(totpProblem);
     void a.run('Saving...', async () => {
-      if (factors.length) await account.confirmWithCode(factors[0].id, totp);
+      if (factors.length && !verified.current) {
+        await account.confirmWithCode(factorId, totp);
+        verified.current = true;
+      }
       try {
         if (byEmail) await account.changePassword(p1, { nonce: cleanCode(code) }, { signOutOthers: others });
         else await account.changePassword(p1, { currentPassword: current, email: email ?? '', captchaToken: await captcha?.take() }, { signOutOthers: others });
@@ -466,10 +491,13 @@ function ChangePassword({ account, email, factors, ctl }: { account: AccountSecu
         <Field label="Type the new password again">
           <PassInput autoComplete="new-password" max={MAX_PASSWORD} value={p2} set={setP2} />
         </Field>
-        {factors.length > 0 && (
-          <Field label="6-digit code from your authenticator app">
-            <CodeInput value={totp} set={setTotp} label="6-digit code from your authenticator app" />
-          </Field>
+        {factors.length > 0 && !verified.current && (
+          <>
+            <FactorPick factors={factors} value={factorId} set={setFactorId} />
+            <Field label="6-digit code from your authenticator app">
+              <CodeInput value={totp} set={setTotp} label="6-digit code from your authenticator app" />
+            </Field>
+          </>
         )}
         <Check text="Sign out all other devices" on={others} set={setOthers} />
         <CaptchaSlot captcha={captcha} />

@@ -269,6 +269,13 @@ export class App {
 
   /** Tear down before switching user. */
   destroy() {
+    // A text box still being typed goes into the save queue first: a stopped queue takes nothing.
+    try {
+      this.board?.finishText();
+      if (this.current && this.loadedNote === this.current.id) this.history.leave(this.current.id, this.board.allStrokes());
+    } catch (e) {
+      console.error(e);
+    }
     this.abort.abort();
     this.historyPanel?.close();
     this.history.stop();
@@ -1288,6 +1295,7 @@ export class App {
     const n = this.looseTrash().find((x) => x.id === id);
     if (!n) return toast('That note is no longer in the trash. It may have been restored or deleted on another device.', 'error');
     const books = this.activeBooks();
+    if (!books.length) return toast('There is no notebook to restore it into. Make or restore a notebook first.', 'error');
     const first = books.find((b) => b.id === this.currentBook?.id);
     const ordered = first ? [first, ...books.filter((b) => b !== first)] : books;
     const target = await dialog({
@@ -1591,10 +1599,14 @@ export class App {
     if (navigator.canShare?.(data)) {
       try {
         await navigator.share(data);
+        return;
       } catch (e) {
-        if ((e as Error).name !== 'AbortError') toast('Could not share: ' + (e as Error).message, 'error');
+        const name = (e as Error).name;
+        if (name === 'AbortError') return;
+        // Making the file took long enough that the browser no longer counts the press as the
+        // user's (or the share menu refused the file): download it instead.
+        if (name !== 'NotAllowedError' && name !== 'DataError' && name !== 'TypeError') return toast('Could not share: ' + (e as Error).message, 'error');
       }
-      return;
     }
     this.download(file, file.name);
     toast(`Downloaded “${file.name}”. Send it however you like; Lineboard files can be imported with Notes > Import.`);
@@ -1616,6 +1628,8 @@ export class App {
         })
       : 'lbd';
     if (!kind) return;
+    // While the dialog was open, another note may have been opened: share only the note that was asked for.
+    if (kind !== 'lbd' && !(n.id === this.current?.id && this.loadedNote === n.id)) return toast('The note changed; open it and share it again.', 'error');
     try {
       this.board.finishText();
       const name = n.title || 'Untitled';
@@ -1678,6 +1692,8 @@ export class App {
       input.remove();
       if (f) void this.importFile(f);
     });
+    // Closing the file chooser without a file: take the hidden field away too.
+    input.addEventListener('cancel', () => input.remove());
     document.body.append(input);
     input.click();
   }

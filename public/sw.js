@@ -1,5 +1,5 @@
 // Minimal offline support: cache the app shell. Supabase requests (other origin) are never cached.
-const CACHE = 'lineboard-v1';
+const CACHE = 'lineboard-v2';
 /** Build files kept for offline use (old ones from earlier deploys are dropped). */
 const MAX_ASSETS = 80;
 self.addEventListener('install', () => self.skipWaiting());
@@ -19,6 +19,9 @@ self.addEventListener('fetch', (e) => {
         (hit) =>
           hit ||
           fetch(req).then((res) => {
+            // Only a good answer is kept: a refused one (rate limit 429, server error) cached here would
+            // be served for good, since build files are never asked for again.
+            if (!res.ok) return res;
             const copy = res.clone();
             caches.open(CACHE).then(async (c) => {
               await c.put(req, copy);
@@ -42,6 +45,7 @@ self.addEventListener('fetch', (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(req).then((hit) => hit || caches.match('/index.html'))),
+      // Offline: only a page load falls back to the app page (a script getting HTML would break).
+      .catch(() => caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('/index.html') : Response.error()))),
   );
 });
