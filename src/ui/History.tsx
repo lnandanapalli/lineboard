@@ -1,7 +1,8 @@
 import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import type { Board } from '../board';
-import { diff, fromSnap, restorePlan, toSnap, type SnapStroke, type VersionMeta } from '../history';
+import { diff, fromSnap, restorePlan, signature, toSnap, type SnapStroke, type VersionMeta } from '../history';
+import { strokeTime, timedInOrder } from '../stack';
 import { icons } from '../icons';
 import type { Store } from '../store/store';
 import type { NoteMeta, Stroke } from '../types';
@@ -148,7 +149,8 @@ export class HistoryPanel {
     const newest = await this.snap(versions[0]).catch(() => null);
     if (!newest) return this.host.recorder.isDirty(this.note.id);
     const d = diff(newest, live);
-    return d.added.size > 0 || d.removed.length > 0;
+    // The same strokes in another stacking order (brought to the front, sent back) count as new too.
+    return d.added.size > 0 || d.removed.length > 0 || newest.map(signature).join('\n') !== live.map(signature).join('\n');
   }
 
   async run(fn: () => Promise<void>) {
@@ -233,9 +235,13 @@ export class HistoryPanel {
     if (this.closed) return;
     const plan = restorePlan(live, target);
     this.close();
+    // What comes back goes on top of what stayed, in the version's order: they get new times in that
+    // order (a version's own times may be missing or equal, and would leave the order to chance).
+    const kept = live.filter((s) => !plan.remove.includes(s));
+    const after = Math.max(Date.now(), ...kept.map((s) => strokeTime(s) + 1));
     this.host.replaceStrokes(
       plan.remove,
-      plan.add.map((s) => fromSnap(s, this.note.id, uuid())),
+      timedInOrder(plan.add, after).map((s) => fromSnap(s, this.note.id, uuid())),
     );
     await recorder.save(this.note.id, { strokes: target, kind: 'restore', restoredFrom: v.created_at, force: true });
     toast(`Restored the version from ${when}.`);
@@ -247,7 +253,7 @@ export class HistoryPanel {
     const title = await dialog({ title: v ? 'Copy this version' : 'Copy this note', message: v ? `A new note with the content from ${when}.` : 'A new note with the same content.', input: clip(`${this.note.title || 'Untitled'} (copy)`, MAX_NOTE_TITLE), ok: 'Make a copy', check: keep, maxLength: MAX_NOTE_TITLE });
     if (title === null || this.closed) return;
     const strokes = v ? await this.snap(v) : this.host.board.allStrokes().map(toSnap);
-    const copy = await this.host.createNote(this.note, clip(title, MAX_NOTE_TITLE) || 'Untitled', strokes.map((s) => fromSnap(s, '', uuid())));
+    const copy = await this.host.createNote(this.note, clip(title, MAX_NOTE_TITLE) || 'Untitled', timedInOrder(strokes, Date.now() - strokes.length, true).map((s) => fromSnap(s, '', uuid())));
     if (keep.value) {
       // The versions up to this one (or all), oldest first, with their dates.
       const versions = this.s.versions;

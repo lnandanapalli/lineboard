@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { inflateRawSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
-import { attachBoard, drag, setup, stripY, type Geo } from './helpers';
+import { attachBoard, drag, PEN, send, setup, stripY, tp, type Geo } from './helpers';
 import { mockSupabase } from './mockSupabase';
 import { diff, restorePlan, toPrune, type SnapStroke, type VersionMeta } from '../src/history';
 
@@ -448,4 +448,48 @@ test('deleting a note’s history removes all its versions (named ones too) afte
   await expect(panel(page).getByRole('button', { name: 'Delete history' })).toHaveCount(0);
   expect(await theirs()).toBe(elsewhere);
   expect((await notes(page)).find((n) => n.id === other.id)!.strokes.length).toBe(1);
+});
+
+test('bringing a stroke to the front is a change history keeps; restoring puts the old order back', async ({ page }) => {
+  const { cdp } = await setup(page);
+  await page.locator('.mode-btn').click();
+  await page.getByRole('menuitemradio', { name: /^Free whiteboard/ }).click();
+  await page.waitForTimeout(150);
+  const b = (await page.locator('.canvas-area').boundingBox())!;
+  const first = (await notes(page))[0];
+  await drag(cdp, b.x + 200, b.y + 100, b.x + 200, b.y + 400); // drawn first: underneath
+  await drag(cdp, b.x + 100, b.y + 250, b.x + 300, b.y + 250);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  const order = () =>
+    page.evaluate((id) => {
+      const list = JSON.parse(localStorage.getItem('lb-local-strokes-' + id) ?? '[]') as { created_at: string; id: string; points: number[] }[];
+      return list.sort((p, q) => Date.parse(p.created_at) - Date.parse(q.created_at) || (p.id < q.id ? -1 : 1)).map((s) => (s.points[0] === s.points[3] ? 'down' : 'across'));
+    }, first.id);
+  expect(await order()).toEqual(['down', 'across']);
+  await newNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(1);
+  await openNote(page, first.title);
+
+  await page.waitForTimeout(300);
+  const c = (await page.locator('.canvas-area').boundingBox())!;
+  await page.keyboard.press('v');
+  await send(cdp, 'touchStart', [tp(c.x + 200, c.y + 150, PEN, 4)]); // the down stroke only
+  await send(cdp, 'touchEnd', []);
+  await page.locator('.select-bar').getByRole('button', { name: 'Bring to front' }).click();
+  await expect.poll(order).toEqual(['across', 'down']);
+  await page.keyboard.press('Escape');
+
+  // Only the order changed, and that is a new version.
+  await openNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(2);
+  await openNote(page, first.title);
+
+  await page.getByRole('button', { name: 'Version history' }).click();
+  const list = panel(page).getByRole('option');
+  await expect(list).toHaveCount(3);
+  await list.nth(2).click();
+  await panel(page).getByRole('button', { name: 'Restore this version' }).click();
+  await page.locator('dialog').getByRole('button', { name: 'Restore' }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await expect.poll(order).toEqual(['down', 'across']);
 });

@@ -12,6 +12,7 @@ import { createElement } from 'react';
 import { ColorPicker, ExportMenu, ShapePalette, SizePicker } from './ui/ToolPopovers';
 import { attachOrientation, detachOrientation, orientation } from './orientation';
 import { debounce, h, lsGet, lsSet, uuid } from './util';
+import { stacked } from './stack';
 import { dialog } from './ui/overlays';
 import { toast } from './ui/Toast';
 import { createStore } from 'zustand/vanilla';
@@ -167,7 +168,7 @@ export class App {
     this.history = new VersionRecorder(store, this.lsKey('history'), async (id) => {
       // The open note: what is on the board (null while it is still loading).
       if (id === this.current?.id) return this.loadedNote === id ? this.board.allStrokes() : null;
-      return this.queue.overlay(id, await this.store.loadStrokes(id));
+      return stacked(this.queue.overlay(id, await this.store.loadStrokes(id)));
     });
     this.queue.onDropped = (m, e) => {
       // Ink for a note deleted elsewhere has nowhere to go: say what happened and catch up.

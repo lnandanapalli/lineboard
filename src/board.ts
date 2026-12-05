@@ -1,5 +1,6 @@
 import type { Settings, Stroke, Tool } from './types';
 import { cutUnits, uuid } from './util';
+import { stackOrder, strokeTime } from './stack';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
@@ -151,20 +152,6 @@ function scaled(s: Stroke, ax: number, ay: number, f: number): Stroke {
 }
 
 /** A copy of a stroke moved by (dx, dy); `id` defaults to the same one. */
-/**
- * Which stroke is drawn first (further back): the older one, as stored strokes are loaded. Moving,
- * resizing or restyling keeps a stroke's age, so it keeps its place in the stack (like other
- * whiteboards, where only "bring to front" changes it); new strokes and copies are on top.
- * Times are compared as instants: the server may write the same time in another form.
- */
-function strokeTime(s: Stroke): number {
-  const t = Date.parse(s.created_at ?? '');
-  return Number.isFinite(t) ? t : 0;
-}
-function stackOrder(a: Stroke, b: Stroke): number {
-  return strokeTime(a) - strokeTime(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-}
-
 function moved(s: Stroke, dx: number, dy: number, id = s.id): Stroke {
   const p = s.points.slice();
   // Every kind keeps x, y, p triples (text: its corner; pictures: two corners), so one loop moves all.
