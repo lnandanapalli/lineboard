@@ -239,10 +239,11 @@ function resizeTextBox(
 ): { x: number; y: number; wrap: number; height: number | null } {
   const r1 = (v: number) => Math.round(v * 10) / 10;
   let { x, y, w } = start;
-  if (edge.includes('r')) w = Math.min(PAGE_W, Math.max(minW, start.w + dx));
+  // Never past the page's sides (nothing can be scrolled to there).
+  if (edge.includes('r')) w = Math.min(PAGE_W - Math.max(0, start.x), Math.max(minW, start.w + dx));
   if (edge.includes('l')) {
     const right = start.x + start.w;
-    x = Math.min(right - minW, Math.max(right - PAGE_W, start.x + dx));
+    x = Math.min(right - minW, Math.max(right - PAGE_W, 0, start.x + dx));
     w = right - x;
   }
   const th = textH(w);
@@ -250,7 +251,7 @@ function resizeTextBox(
   if (edge.includes('b')) h = Math.max(th, start.h + dy);
   else if (edge.includes('t')) {
     const bottom = start.y + start.h;
-    y = Math.min(start.y + dy, bottom - th);
+    y = Math.max(Math.min(0, start.y), Math.min(start.y + dy, bottom - th));
     h = bottom - y;
   } else h = Math.max(th, start.height ?? 0); // only the width changed: the height stays as it was set
   return { x: r1(x), y: r1(y), wrap: r1(w), height: h > th + 0.5 ? r1(h) : null };
@@ -1268,13 +1269,17 @@ export class Board {
       }
       if (a.scale) {
         const { ax, ay, bx, by } = a.scale;
-        a.scale.f = Math.max(0.05, Math.max((pt.x - ax) / Math.max(1, bx - ax), (pt.y - ay) / Math.max(1, by - ay)));
+        const f = Math.max(0.05, Math.max((pt.x - ax) / Math.max(1, bx - ax), (pt.y - ay) / Math.max(1, by - ay)));
+        // Not past the page's right side.
+        const right = this.selectionBounds()?.maxX ?? bx;
+        a.scale.f = Math.min(f, Math.max(1, (PAGE_W - ax) / Math.max(1, right - ax)));
         this.invalidate('live');
         continue;
       }
       if (a.move) {
-        a.move.dx = pt.x - a.move.x0;
-        a.move.dy = pt.y - a.move.y0;
+        const d = this.keepOnPage(pt.x - a.move.x0, pt.y - a.move.y0);
+        a.move.dx = d.dx;
+        a.move.dy = d.dy;
         this.invalidate('live');
         continue;
       }
@@ -1291,8 +1296,9 @@ export class Board {
         continue;
       }
       if (a.shape) {
-        a.shape.x1 = pt.x;
-        a.shape.y1 = pt.y;
+        // A drag past the board's edge stops at the page's: nothing past it can be scrolled to.
+        a.shape.x1 = Math.min(PAGE_W, Math.max(0, pt.x));
+        a.shape.y1 = Math.max(0, pt.y);
         a.shape.constrain = ev.shiftKey;
         this.invalidate('live');
       } else this.addPoint(pt.x, pt.y, this.pressureOf(ev));
@@ -1376,6 +1382,9 @@ export class Board {
     const pts = a.points;
     const n = pts.length;
     if (a.kind === 'draw') {
+      // Ink taken past the board's edge runs along the page's edge (past it, it could never be seen).
+      x = Math.min(PAGE_W, Math.max(0, x));
+      y = Math.max(0, y);
       a.raw = [x, y, p];
       // Stabilizer: each point moves only part of the way from the previous one towards the pen,
       // which evens out tremor. 0 = off; at 1 the line trails the pen by ~85% per sample.
@@ -1677,9 +1686,11 @@ export class Board {
         ed.wrap = r.wrap;
         ed.height = r.height;
       } else {
+        // Moved, but kept on the page (its sides and top: there is no scrolling past them).
         const r1 = (v: number) => Math.round(v * 10) / 10;
-        ed.x = r1(drag.ex + dx);
-        ed.y = r1(drag.ey + dy);
+        const w = Math.min(PAGE_W, layoutText(ed.el.value || ' ', ed.size, ed.style, drag.ex, ed.wrap).w);
+        ed.x = r1(Math.min(PAGE_W - w, Math.max(0, drag.ex + dx)));
+        ed.y = r1(Math.max(0, drag.ey + dy));
       }
       this.positionEditor();
     });
@@ -1706,7 +1717,8 @@ export class Board {
     const s = this.scale;
     const w = el.offsetWidth;
     const centre = ((box.minX + box.maxX) / 2 - this.scrollX) * s;
-    const top = (box.minY - this.scrollY) * s - gap - el.offsetHeight - 10;
+    // Clear of the frame around a box being typed (16 px: its top edge moves and resizes the box).
+    const top = (box.minY - this.scrollY) * s - gap - el.offsetHeight - 22;
     el.style.left = `${Math.max(8, Math.min(centre - w / 2, this.viewW - w - 8))}px`;
     // No room above (top of the view): put it below the box instead.
     el.style.top = `${top >= 8 ? top : (box.maxY - this.scrollY) * s + 22 + gap}px`; // clear of the drag frame
@@ -1950,6 +1962,13 @@ export class Board {
       w *= maxH / h;
       h = maxH;
     }
+    // A tiny picture (an icon, a 1-pixel image) comes in big enough to see and grab, within the
+    // same limits.
+    const grow = Math.min(48 / Math.max(0.01, Math.min(w, h)), 600 / Math.max(0.01, w), maxH / Math.max(0.01, h));
+    if (grow > 1) {
+      w *= grow;
+      h *= grow;
+    }
     const cx = this.scrollX + this.viewW / this.scale / 2 + offset;
     const cy = this.scrollY + this.viewH / this.scale / 2 + offset;
     return { l: Math.max(4, Math.min(PAGE_W - w - 4, cx - w / 2)), t: Math.max(4, cy - h / 2), w, h };
@@ -2072,11 +2091,40 @@ export class Board {
 
   private finishMove(dx: number, dy: number) {
     this.invalidate('ink', 'live');
+    ({ dx, dy } = this.keepOnPage(dx, dy));
     if (Math.hypot(dx, dy) < 1) return;
     const before = [...this.selection].map((c) => c.s);
     const after = before.map((s) => moved(s, dx, dy));
     this.replaceCached(before, after);
     this.cb.onStrokesReplaced(before, after);
+  }
+
+  /** The selection's bounds (page units, without the padding drawn around it). */
+  private selectionBounds() {
+    if (!this.selection.size) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const c of this.selection) {
+      minX = Math.min(minX, c.minX);
+      minY = Math.min(minY, c.minY);
+      maxX = Math.max(maxX, c.maxX);
+      maxY = Math.max(maxY, c.maxY);
+    }
+    return { minX, minY, maxX, maxY };
+  }
+
+  /**
+   * A shift of the selection, limited so it stays on the page: nothing can be scrolled to past the
+   * page's top or its sides, so whatever went there would be out of reach for good. (Something
+   * already partly off the page comes back onto it.)
+   */
+  private keepOnPage(dx: number, dy: number): { dx: number; dy: number } {
+    const b = this.selectionBounds();
+    if (!b) return { dx, dy };
+    const w = b.maxX - b.minX;
+    return {
+      dx: w >= PAGE_W ? -b.minX : Math.min(PAGE_W - b.maxX, Math.max(-b.minX, dx)),
+      dy: Math.max(-b.minY, dy),
+    };
   }
 
   /** Swap cached strokes for new versions and keep them selected. */
@@ -2103,10 +2151,11 @@ export class Board {
     if (!this.selection.size) return;
     // Copies go on top, in the same order as their originals (a millisecond apart, so that order holds).
     const now = this.topTime();
+    const { dx, dy } = this.keepOnPage(24, 24); // beside the originals, on the page
     const copies = [...this.selection]
       .map((c) => c.s)
       .sort(stackOrder)
-      .map((s, i) => ({ ...moved(s, 24, 24, uuid()), created_at: new Date(now + i).toISOString() }));
+      .map((s, i) => ({ ...moved(s, dx, dy, uuid()), created_at: new Date(now + i).toISOString() }));
     this.selection = new Set(copies.map((s) => this.cache(s)));
     this.invalidate('ink', 'bg', 'live', 'margin');
     this.cb.onStrokesAdded(copies);
