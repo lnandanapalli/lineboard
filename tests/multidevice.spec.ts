@@ -233,3 +233,54 @@ test('a setting taken from another device in a save stays, when another one chan
   expect(saved.marginSide).toBe('right');
   await expect(A.page.locator('.board')).toHaveClass(/margin-right/);
 });
+
+test('a text box open here and deleted on another device: unchanged, it stays deleted; typed in, the typing is kept', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  await A.page.keyboard.press('t');
+  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 100, stripY(A.geo, 0), PEN, 3)]);
+  await send(A.cdp, 'touchEnd', []);
+  await A.page.keyboard.type('Hello');
+  await A.page.keyboard.press('Escape');
+  await expect.poll(() => A.db.strokes.length).toBe(1);
+  const B = await device(browser, A.db);
+  await tapMargin(B.cdp, B.geo, 0);
+  await B.page.keyboard.press('t');
+  const open = async () => {
+    await send(B.cdp, 'touchStart', [tp(B.geo.areaX + 110, stripY(B.geo, 0) - 4, PEN, 3)]);
+    await send(B.cdp, 'touchEnd', []);
+    await expect(B.page.locator('textarea.text-editor')).toHaveValue(/^Hello/);
+  };
+  const deleteElsewhere = () => {
+    const id = A.db.strokes[0].note_id;
+    A.db.strokes = [];
+    A.db.notes = A.db.notes.map((n) => (n.id === id ? { ...n, updated_at: new Date().toISOString() } : n));
+  };
+  // Unchanged here: closing it does not bring it back.
+  await open();
+  deleteElsewhere();
+  await comeBack(B.page);
+  await B.page.waitForTimeout(1000);
+  await B.page.keyboard.press('Escape');
+  await B.page.waitForTimeout(1500);
+  expect(A.db.strokes).toHaveLength(0);
+
+  // Typed in here: the typing is kept, as a new box.
+  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 400, stripY(A.geo, 0), PEN, 3)]);
+  await send(A.cdp, 'touchEnd', []);
+  await A.page.keyboard.type('World');
+  await A.page.keyboard.press('Escape');
+  await expect.poll(() => A.db.strokes.length).toBe(1);
+  await comeBack(B.page);
+  await B.page.waitForTimeout(1000);
+  await send(B.cdp, 'touchStart', [tp(B.geo.areaX + 410, stripY(B.geo, 0) - 4, PEN, 3)]);
+  await send(B.cdp, 'touchEnd', []);
+  await expect(B.page.locator('textarea.text-editor')).toHaveValue('World');
+  await B.page.keyboard.press('End');
+  await B.page.keyboard.type(' again');
+  deleteElsewhere();
+  await comeBack(B.page);
+  await B.page.waitForTimeout(1000);
+  await B.page.keyboard.press('Escape');
+  await expect.poll(() => A.db.strokes.map((s) => s.text)).toEqual(['World again']);
+});

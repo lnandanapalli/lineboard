@@ -453,6 +453,8 @@ export class Board {
     /** The box's set height (page units, taller than its text), or null: as tall as its text. */
     height: number | null;
     original: Cached | null;
+    /** The box being edited was deleted (or replaced) on another device meanwhile. */
+    gone?: boolean;
   } | null = null;
   /** Where the text box being typed ends (page units; 0 with none), so the page reaches past it. */
   private editorBottom = 0;
@@ -545,7 +547,7 @@ export class Board {
     this.selection = new Set([...selected].map((id) => this.byId.get(id)).filter((c): c is Cached => !!c));
     // A text box being edited keeps the copy its editing started from, so closing it unchanged saves
     // nothing (another device's change to it stays). Deleted elsewhere: what is typed becomes a new box.
-    if (this.editor?.original && !this.byId.has(this.editor.original.s.id)) this.editor.original = null;
+    if (this.editor?.original && !this.byId.has(this.editor.original.s.id)) this.editor.gone = true;
     this.invalidate('bg', 'ink', 'live', 'margin');
     return true;
   }
@@ -1813,14 +1815,17 @@ export class Board {
     const near = (a: number | null, b: number | null) => (a == null ? b == null : b != null && Math.abs(a - b) < 0.05);
     const sameWrap = near(oldWrap, ed.wrap) && near(old ? textHeight(old.s) : null, ed.wrap == null ? null : ed.height);
     const samePlace = old && sameWrap && Math.abs(old.s.points[0] - ed.x) < 0.05 && Math.abs(old.s.points[1] - ed.y) < 0.05;
+    // Unchanged here: nothing to save (and a box deleted elsewhere stays deleted).
     if (old && samePlace && text === old.s.text && ed.size === old.s.width && ed.color === old.s.color && same(style, old.s.font ?? {})) return;
-    if (old) {
+    // Changed here, but deleted or replaced on another device meanwhile: what was typed becomes a new box.
+    const prev = ed.gone ? null : old;
+    if (prev) {
       // By id: the box on the board may be a newer copy of it (changed on another device meanwhile).
-      this.strokes = this.strokes.filter((c) => c.s.id !== old.s.id);
-      this.byId.delete(old.s.id);
+      this.strokes = this.strokes.filter((c) => c.s.id !== prev.s.id);
+      this.byId.delete(prev.s.id);
     }
     if (!text) {
-      if (old) this.cb.onStrokesRemoved([old.s]);
+      if (prev) this.cb.onStrokesRemoved([prev.s]);
       return;
     }
     const stroke: Stroke = {
@@ -1832,11 +1837,11 @@ export class Board {
       points: textPoints(ed.x, ed.y, ed.wrap, ed.height),
       text,
       ...(isPlain(style) ? {} : { font: style }),
-      created_at: old?.s.created_at ?? new Date(this.topTime()).toISOString(),
+      created_at: prev?.s.created_at ?? new Date(this.topTime()).toISOString(),
     };
     this.cache(stroke);
     this.invalidate('ink', 'bg', 'margin');
-    if (old) this.cb.onStrokesReplaced([old.s], [stroke]);
+    if (prev) this.cb.onStrokesReplaced([prev.s], [stroke]);
     else this.cb.onStrokesAdded([stroke]);
   }
 
