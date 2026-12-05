@@ -29,6 +29,10 @@ import { HISTORY_NEEDS_UPDATE, HistoryPanel } from './ui/History';
 
 
 
+
+/** How long a save may take before the status says "Saving...", and how long it then says it (ms). */
+const SAVING_SHOWN_AFTER = 1500;
+const SAVING_SHOWN_FOR = 1000;
 /** Size ranges (page units; the page is 1000 wide) and quick presets for each tool. */
 const SIZES = {
   pen: { min: 1, max: 24, step: 0.5, presets: [2, 3.5, 6] },
@@ -1068,12 +1072,44 @@ export class App {
   private picturesInFlight = 0;
   private syncState: SyncState = 'saved';
 
+  /**
+   * The state the status shows. Like a document editor, it stays calm while writing: most saves take
+   * a moment, so "Saving..." is shown only once one has taken a while (then for long enough to be
+   * read), and the status does not flicker with every stroke. A failed save shows at once.
+   */
+  private shownState: SyncState = 'saved';
+  private shownSince = 0;
+  private statusTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the current run of saving started (0: not saving). */
+  private savingSince = 0;
+
   private renderStatus() {
-    this.bump('status');
+    const actual: SyncState = this.picturesInFlight && this.syncState === 'saved' ? 'saving' : this.syncState;
+    clearTimeout(this.statusTimer);
+    const show = (s: SyncState) => {
+      if (s === this.shownState) return;
+      this.shownState = s;
+      this.shownSince = Date.now();
+      this.bump('status');
+    };
+    if (actual !== 'saving') this.savingSince = 0;
+    else if (!this.savingSince) this.savingSince = Date.now();
+    if (actual === 'retrying' || actual === this.shownState) return show(actual);
+    if (actual === 'saving') {
+      // Still saving after a while: say so. (While offline, each new try keeps "will retry" up until then.)
+      const wait = this.savingSince + SAVING_SHOWN_AFTER - Date.now();
+      if (wait <= 0) return show('saving');
+      this.statusTimer = setTimeout(() => this.renderStatus(), wait);
+      return;
+    }
+    // Saved: once "Saving..." has been up long enough to be read.
+    const left = this.shownSince + SAVING_SHOWN_FOR - Date.now();
+    if (this.shownState === 'saving' && left > 0) this.statusTimer = setTimeout(() => this.renderStatus(), left);
+    else show('saved');
   }
   /** Saved, saving, or waiting to retry, in words. */
   statusState() {
-    const s: SyncState = this.picturesInFlight && this.syncState === 'saved' ? 'saving' : this.syncState;
+    const s = this.shownState;
     const local = this.store.mode === 'local';
     const labels = { saved: local ? 'Saved on device' : 'Saved', saving: 'Saving...', retrying: local ? 'Not saved yet, will retry' : 'Offline, will retry' };
     return { state: s, text: labels[s], retryText: labels.retrying };
