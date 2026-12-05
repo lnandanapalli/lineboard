@@ -234,6 +234,10 @@ export class LocalStore implements Store {
       /* ignore */
     }
   }
+  async noteStamp(noteId: string) {
+    const n = this.notes().find((m) => m.id === noteId);
+    return n ? JSON.stringify(n) : null;
+  }
   async loadStrokes(noteId: string) {
     return lsList<Stroke>(this.strokesKey(noteId));
   }

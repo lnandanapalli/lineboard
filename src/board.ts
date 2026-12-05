@@ -97,6 +97,8 @@ interface ActiveInput {
   textPress?: Cached;
   /** Select tool: resizing the selection from its corner handle, about its top-left corner. */
   scale?: { ax: number; ay: number; bx: number; by: number; f: number };
+  /** Select tool, one text box selected: resizing the box from an edge or corner (the text keeps its size). */
+  textResize?: { c: Cached; edge: BoxEdge; x0: number; y0: number; start: { x: number; y: number; w: number; h: number; height: number | null }; next: Stroke };
 }
 
 /** Is (x, y) inside the polygon [x0, y0, x1, y1, ...]? (ray casting) */
@@ -198,10 +200,61 @@ export function textWrap(s: Pick<Stroke, 'points' | 'width'>): number | null {
   const w = p[3] - p[0];
   return Number.isFinite(w) && w > 0 ? Math.max(textMinWidth(s.width), w) : null;
 }
-/** A text box's points: its corner, and (fixed width) the top-right corner. */
-function textPoints(x: number, y: number, wrap: number | null): number[] {
+/**
+ * A text box's set height, when it was made taller than its text: its points are then
+ * [x, y, 0, x + width, y + height, 0] (only boxes with a fixed width have one). The box is never
+ * shorter than its text: the text is at its top, and the box grows as more is typed.
+ */
+export function textHeight(s: Pick<Stroke, 'points'>): number | null {
+  const p = s.points;
+  if (p.length < 6) return null;
+  const h = p[4] - p[1];
+  return Number.isFinite(h) && h > 0 ? h : null;
+}
+/** A text box's points: its corner and (fixed width) its far corner. */
+function textPoints(x: number, y: number, wrap: number | null, height: number | null = null): number[] {
   const r1 = (v: number) => Math.round(v * 10) / 10;
-  return wrap == null ? [r1(x), r1(y), 0] : [r1(x), r1(y), 0, r1(x + wrap), r1(y), 0];
+  return wrap == null ? [r1(x), r1(y), 0] : [r1(x), r1(y), 0, r1(x + wrap), r1(y + (height ?? 0)), 0];
+}
+
+/** Which edge or corner of a text box is being dragged. */
+type BoxEdge = 'l' | 'r' | 't' | 'b' | 'tl' | 'tr' | 'bl' | 'br';
+const BOX_EDGES: BoxEdge[] = ['l', 'r', 't', 'b', 'tl', 'tr', 'bl', 'br'];
+const EDGE_CURSOR: Record<BoxEdge, string> = { l: 'ew-resize', r: 'ew-resize', t: 'ns-resize', b: 'ns-resize', tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize' };
+const EDGE_NAME: Record<BoxEdge, string> = { l: 'left edge', r: 'right edge', t: 'top edge', b: 'bottom edge', tl: 'top-left corner', tr: 'top-right corner', bl: 'bottom-left corner', br: 'bottom-right corner' };
+
+/**
+ * A text box resized from an edge or corner, as in other apps: the opposite edges stay where they
+ * are and the text keeps its size (it wraps to the new width, at the top of the box). The box is
+ * never narrower than the minimum, wider than the page, or shorter than its text. `start` is the
+ * box when the drag began (`height`: its set height, if any); `textH` is the text's height at a width.
+ */
+function resizeTextBox(
+  start: { x: number; y: number; w: number; h: number; height: number | null },
+  edge: BoxEdge,
+  dx: number,
+  dy: number,
+  minW: number,
+  textH: (w: number) => number,
+): { x: number; y: number; wrap: number; height: number | null } {
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  let { x, y, w } = start;
+  // Never past the page's sides (nothing can be scrolled to there).
+  if (edge.includes('r')) w = Math.min(PAGE_W - Math.max(0, start.x), Math.max(minW, start.w + dx));
+  if (edge.includes('l')) {
+    const right = start.x + start.w;
+    x = Math.min(right - minW, Math.max(right - PAGE_W, 0, start.x + dx));
+    w = right - x;
+  }
+  const th = textH(w);
+  let h: number;
+  if (edge.includes('b')) h = Math.max(th, start.h + dy);
+  else if (edge.includes('t')) {
+    const bottom = start.y + start.h;
+    y = Math.max(Math.min(0, start.y), Math.min(start.y + dy, bottom - th));
+    h = bottom - y;
+  } else h = Math.max(th, start.height ?? 0); // only the width changed: the height stays as it was set
+  return { x: r1(x), y: r1(y), wrap: r1(w), height: h > th + 0.5 ? r1(h) : null };
 }
 /** Where a box without a fixed width wraps: at the page's right edge (never narrower than the minimum). */
 const autoWrap = (x: number, size: number) => Math.max(textMinWidth(size) * 2, PAGE_W - x - size * 0.4);
@@ -397,8 +450,14 @@ export class Board {
     style: TextStyle;
     /** The box's fixed width (page units), or null: as wide as its text, wrapping at the page edge. */
     wrap: number | null;
+    /** The box's set height (page units, taller than its text), or null: as tall as its text. */
+    height: number | null;
     original: Cached | null;
+    /** The box being edited was deleted (or replaced) on another device meanwhile. */
+    gone?: boolean;
   } | null = null;
+  /** Where the text box being typed ends (page units; 0 with none), so the page reaches past it. */
+  private editorBottom = 0;
   /** Text formatting controls, shown while typing or when only text boxes are selected. */
   private textBar: ReturnType<typeof createTextBar> | null = null;
 
@@ -438,6 +497,16 @@ export class Board {
 
     this.applyMarginSide();
     this.bindInput();
+    // The browser scrolls the board itself to keep the caret of a text box in view as it grows. The
+    // page is drawn by the app, so that scroll becomes the app's own (the page, its margin and the
+    // box move together) and the board itself stays put.
+    this.area.addEventListener('scroll', () => {
+      const dx = this.area.scrollLeft, dy = this.area.scrollTop;
+      if (!dx && !dy) return;
+      this.area.scrollTop = 0;
+      this.area.scrollLeft = 0;
+      this.setScroll(this.scrollY + dy / this.scale, this.scrollX + dx / this.scale);
+    });
     // Text measured while its font was still loading is measured again once it arrives.
     document.fonts?.addEventListener?.('loadingdone', this.onFonts);
     this.resizer.observe(this.area);
@@ -455,6 +524,33 @@ export class Board {
   }
 
   // ----------------------------- public API -----------------------------
+
+  /**
+   * The open note changed elsewhere (another device or tab): show its strokes as they are now, keeping
+   * the place on the page, the selection (of strokes still there) and a text box being typed. False,
+   * changing nothing, while a stroke, drag or history preview is under way: try again later.
+   */
+  refreshStrokes(noteId: string, strokes: Stroke[]): boolean {
+    if (noteId !== this.noteId || this.active || this.preview) return false;
+    const fresh = strokes.filter(drawable).sort(stackOrder);
+    const key = (x: Stroke) => JSON.stringify(x);
+    if (fresh.length === this.strokes.length && fresh.every((x, i) => x.id === this.strokes[i].s.id && key(x) === key(this.strokes[i].s))) return true;
+    const old = new Map(this.strokes.map((c) => [c.s.id, c]));
+    const selected = new Set([...this.selection].map((c) => c.s.id));
+    this.strokes = [];
+    this.byId.clear();
+    for (const x of fresh) {
+      const c = old.get(x.id);
+      if (c && key(c.s) === key(x)) this.place(c); // unchanged: no need to measure it again
+      else this.cache(x);
+    }
+    this.selection = new Set([...selected].map((id) => this.byId.get(id)).filter((c): c is Cached => !!c));
+    // A text box being edited keeps the copy its editing started from, so closing it unchanged saves
+    // nothing (another device's change to it stays). Deleted elsewhere: what is typed becomes a new box.
+    if (this.editor?.original && !this.byId.has(this.editor.original.s.id)) this.editor.gone = true;
+    this.invalidate('bg', 'ink', 'live', 'margin');
+    return true;
+  }
 
   setStrokes(noteId: string, strokes: Stroke[]) {
     // The same note reloading (its saved strokes arriving after it opened) keeps a text box being
@@ -696,7 +792,7 @@ export class Board {
       const font = fontCss(s.font, s.width);
       if (s.font?.family && typeof document.fonts?.check === 'function' && !document.fonts.check(font)) void document.fonts.load(font).then(() => this.remeasureText(), () => {});
       const b = layoutText(s.text ?? '', s.width, s.font, s.points[0], textWrap(s));
-      return { s, minX: s.points[0], minY: s.points[1], maxX: s.points[0] + b.w, maxY: s.points[1] + b.h, variable: false, path: null, lines: b.lines };
+      return { s, minX: s.points[0], minY: s.points[1], maxX: s.points[0] + b.w, maxY: s.points[1] + Math.max(b.h, textHeight(s) ?? 0), variable: false, path: null, lines: b.lines };
     }
     const p = s.points;
     let minX = Infinity,
@@ -738,7 +834,9 @@ export class Board {
   private pageHeight(): number {
     const H = this.settings.stripHeight;
     const maxUnlocked = this.unlocked.size ? Math.max(...this.unlocked) : 0;
-    return Math.max(this.contentBottom() + H * 8, (maxUnlocked + 6) * H, this.viewH / this.scale + H);
+    // A text box being typed counts too: the page grows as it does.
+    const bottom = Math.max(this.contentBottom(), this.editorBottom);
+    return Math.max(bottom + H * 8, (maxUnlocked + 6) * H, this.viewH / this.scale + H);
   }
 
   private setScroll(y: number, x = this.scrollX) {
@@ -974,8 +1072,11 @@ export class Board {
         palm = true;
       }
     }
-    const locked = !this.isUnlockedAt(pt.y);
-    if (accept && locked) accept = false; // only unlocked strips take input
+    // Only unlocked strips take input; a selection's resize handles can always be grabbed, wherever
+    // the selection reaches.
+    const onGrip = this.tool === 'select' && (this.textHandle(pt.x, pt.y) != null || this.onHandle(pt.x, pt.y));
+    const locked = !onGrip && !this.isUnlockedAt(pt.y);
+    if (accept && locked) accept = false;
     if (!this.noteId || this.loading) accept = false; // no note open yet, or its ink still loading
     this.cb.onContact(size, e.pointerType, accept);
     if (!accept) {
@@ -1009,6 +1110,17 @@ export class Board {
       this.live.setPointerCapture(e.pointerId);
     } catch {
       /* ignore */
+    }
+    const edge = this.tool === 'select' ? this.textHandle(pt.x, pt.y) : null;
+    if (edge) {
+      const c = this.oneTextBox()!;
+      const st = c.s;
+      const b = layoutText(st.text ?? '', st.width, st.font, st.points[0], textWrap(st));
+      const height = textHeight(st);
+      const start = { x: st.points[0], y: st.points[1], w: textWrap(st) ?? b.w, h: Math.max(b.h, height ?? 0), height };
+      this.active = { pointerId: e.pointerId, pointerType: e.pointerType, kind: 'scale', start: performance.now(), points: [], erased: [], raw: null, textResize: { c, edge, x0: pt.x, y0: pt.y, start, next: st } };
+      this.invalidate('ink', 'live');
+      return;
     }
     if (this.tool === 'select' && this.onHandle(pt.x, pt.y)) {
       const b = this.selectionBox()!;
@@ -1151,15 +1263,27 @@ export class Board {
       if (a.pointerType === 'touch' && a.size !== undefined) a.size = Math.max(a.size, contactSize(ev));
       const pos = clientToApp(ev.clientX, ev.clientY);
       const pt = this.appToLogical(pos.x, pos.y, rect);
+      if (a.textResize) {
+        const t = a.textResize;
+        const st = t.c.s;
+        const r = resizeTextBox(t.start, t.edge, pt.x - t.x0, pt.y - t.y0, textMinWidth(st.width), (w) => layoutText(st.text ?? '', st.width, st.font, t.start.x, w).h);
+        t.next = { ...st, points: textPoints(r.x, r.y, r.wrap, r.height) };
+        this.invalidate('live');
+        continue;
+      }
       if (a.scale) {
         const { ax, ay, bx, by } = a.scale;
-        a.scale.f = Math.max(0.05, Math.max((pt.x - ax) / Math.max(1, bx - ax), (pt.y - ay) / Math.max(1, by - ay)));
+        const f = Math.max(0.05, Math.max((pt.x - ax) / Math.max(1, bx - ax), (pt.y - ay) / Math.max(1, by - ay)));
+        // Not past the page's right side.
+        const right = this.selectionBounds()?.maxX ?? bx;
+        a.scale.f = Math.min(f, Math.max(1, (PAGE_W - ax) / Math.max(1, right - ax)));
         this.invalidate('live');
         continue;
       }
       if (a.move) {
-        a.move.dx = pt.x - a.move.x0;
-        a.move.dy = pt.y - a.move.y0;
+        const d = this.keepOnPage(pt.x - a.move.x0, pt.y - a.move.y0);
+        a.move.dx = d.dx;
+        a.move.dy = d.dy;
         this.invalidate('live');
         continue;
       }
@@ -1176,8 +1300,9 @@ export class Board {
         continue;
       }
       if (a.shape) {
-        a.shape.x1 = pt.x;
-        a.shape.y1 = pt.y;
+        // A drag past the board's edge stops at the page's: nothing past it can be scrolled to.
+        a.shape.x1 = Math.min(PAGE_W, Math.max(0, pt.x));
+        a.shape.y1 = Math.max(0, pt.y);
         a.shape.constrain = ev.shiftKey;
         this.invalidate('live');
       } else this.addPoint(pt.x, pt.y, this.pressureOf(ev));
@@ -1261,6 +1386,9 @@ export class Board {
     const pts = a.points;
     const n = pts.length;
     if (a.kind === 'draw') {
+      // Ink taken past the board's edge runs along the page's edge (past it, it could never be seen).
+      x = Math.min(PAGE_W, Math.max(0, x));
+      y = Math.max(0, y);
       a.raw = [x, y, p];
       // Stabilizer: each point moves only part of the way from the previous one towards the pen,
       // which evens out tremor. 0 = off; at 1 the line trails the pen by ~85% per sample.
@@ -1357,7 +1485,9 @@ export class Board {
     if (this.tool === 'text') cursor = this.textAt(pt.x, pt.y) ? 'move' : 'text';
     else if (this.tool === 'select') {
       const b = this.selectionBox();
-      if (b && this.onHandle(pt.x, pt.y)) cursor = 'nwse-resize';
+      const edge = this.textHandle(pt.x, pt.y);
+      if (edge) cursor = EDGE_CURSOR[edge];
+      else if (b && this.onHandle(pt.x, pt.y)) cursor = 'nwse-resize';
       else if (b && pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY) cursor = 'move';
     }
     if (this.live.style.cursor !== cursor) this.live.style.cursor = cursor;
@@ -1404,20 +1534,20 @@ export class Board {
     frame.setAttribute('role', 'button');
     frame.setAttribute('aria-label', 'Move text box');
     frame.addEventListener('click', (e) => e.preventDefault());
-    // Its left and right edges set the box's width (the text wraps inside it); a double click
-    // makes it fit its text again.
-    for (const side of ['l', 'r'] as const) {
+    // Its edges and corners resize the box (the text keeps its size and wraps inside it); a double
+    // click on one makes the box fit its text again.
+    for (const side of BOX_EDGES) {
       const h = document.createElement('div');
       h.className = `text-resize ${side}`;
-      h.title = 'Drag to change the width (double-click: fit the text)';
+      h.title = 'Drag to resize the box (double-click: fit the text)';
       h.setAttribute('role', 'button');
-      h.setAttribute('aria-label', side === 'l' ? 'Resize text box from the left' : 'Resize text box from the right');
+      h.setAttribute('aria-label', `Resize text box from the ${EDGE_NAME[side]}`);
       h.dataset.side = side;
       frame.append(h);
     }
     this.bindFrameDrag(frame);
     this.area.append(frame, el);
-    this.editor = { el, frame, x, y, size, color, style, wrap: original ? textWrap(original.s) : null, original };
+    this.editor = { el, frame, x, y, size, color, style, wrap: original ? textWrap(original.s) : null, height: original ? textHeight(original.s) : null, original };
     if (original) this.invalidate('ink'); // hide the original while it is being edited
     el.addEventListener('input', () => this.positionEditor());
     el.addEventListener('keydown', (e) => {
@@ -1453,6 +1583,8 @@ export class Board {
     const s = this.scale;
     const st = ed.style;
     const b = layoutText(ed.el.value || ' ', ed.size, st, ed.x, ed.wrap);
+    const boxH = Math.max(b.h, ed.height ?? 0);
+    this.editorBottom = ed.y + boxH;
     // The text itself is exactly as wide as on the page, so alignment matches. Around it: a margin
     // on both sides, because italic and handwritten letters lean past their measured width (and the
     // box clips whatever is outside it), plus room to type into on the side the text grows towards.
@@ -1478,10 +1610,10 @@ export class Board {
       whiteSpace: b.wrapped ? 'pre-wrap' : 'pre',
       overflowWrap: b.wrapped ? 'anywhere' : 'normal',
       width: `${b.w * s}px`,
-      height: `${b.h * s}px`,
+      height: `${boxH * s}px`,
     });
     // Should the browser break a line where the page does not, grow rather than hide a line.
-    let hPx = b.h * s;
+    let hPx = boxH * s;
     if (ed.el.scrollHeight > ed.el.clientHeight + 1) {
       hPx = ed.el.scrollHeight;
       ed.el.style.height = `${hPx}px`;
@@ -1495,19 +1627,19 @@ export class Board {
       height: `${hPx + band * 2}px`,
     });
     ed.frame.dataset.fixed = ed.wrap != null ? 'true' : 'false';
-    // A box reaching the page's edge keeps its right grip on screen.
+    // A box reaching the page's edge keeps its right grips on screen.
     const frameRight = (ed.x - padL - this.scrollX) * s - band + (b.w + padL + padR) * s + band * 2;
-    const grip = ed.frame.querySelector<HTMLElement>('.text-resize.r');
-    if (grip) grip.style.right = `${Math.max(0, frameRight - this.viewW)}px`;
-    this.showTextBar({ minX: ed.x, minY: ed.y, maxX: ed.x + b.w, maxY: ed.y + b.h }, { style: st, size: ed.size, color: ed.color }, 0);
+    for (const grip of ed.frame.querySelectorAll<HTMLElement>('.text-resize.r, .text-resize.tr, .text-resize.br')) grip.style.right = `${Math.max(0, frameRight - this.viewW)}px`;
+    this.showTextBar({ minX: ed.x, minY: ed.y, maxX: ed.x + b.w, maxY: ed.y + boxH }, { style: st, size: ed.size, color: ed.color }, 0);
   }
 
   /**
-   * Drag the frame of the box being typed to move it (the caret stays in the text), or its left or
-   * right edge to set the box's width.
+   * Drag the frame of the box being typed to move it (the caret stays in the text), or one of its
+   * edges or corners to resize the box: the opposite edges stay put and the text keeps its size.
    */
   private bindFrameDrag(frame: HTMLElement) {
-    let drag: { id: number; x0: number; y0: number; ex: number; ey: number; side: 'l' | 'r' | null; w0: number } | null = null;
+    type Start = { x: number; y: number; w: number; h: number; height: number | null };
+    let drag: { id: number; x0: number; y0: number; ex: number; ey: number; side: BoxEdge | null; start: Start | null } | null = null;
     // A double tap (or click) on an edge: the box fits its text again. The frame holds the pointer
     // while it is pressed, so the browser's own dblclick would not reach the edge.
     let lastEdgeTap = -Infinity;
@@ -1518,35 +1650,51 @@ export class Board {
       e.stopPropagation();
       frame.setPointerCapture(e.pointerId);
       const p = this.toLogical(e.clientX, e.clientY);
-      const side = ((e.target as HTMLElement | null)?.dataset?.side ?? null) as 'l' | 'r' | null;
+      const side = ((e.target as HTMLElement | null)?.dataset?.side ?? null) as BoxEdge | null;
       if (side && e.timeStamp - lastEdgeTap < 400) {
         lastEdgeTap = -Infinity;
         ed.wrap = null;
+        ed.height = null;
         this.positionEditor();
         return;
       }
       lastEdgeTap = side ? e.timeStamp : -Infinity;
-      const w0 = layoutText(ed.el.value || ' ', ed.size, ed.style, ed.x, ed.wrap).w;
-      drag = { id: e.pointerId, x0: p.x, y0: p.y, ex: ed.x, ey: ed.y, side, w0 };
+      let start: Start | null = null;
+      if (side) {
+        // The box as it is on screen now: a box that fits its text has room to type beside it (on
+        // the side its alignment grows towards), which becomes part of its width, so nothing moves
+        // when the drag starts.
+        const b = layoutText(ed.el.value || ' ', ed.size, ed.style, ed.x, ed.wrap);
+        if (ed.wrap == null) {
+          const room = b.wrapped ? 0 : ed.size;
+          const k = ed.style.align === 'right' ? 1 : ed.style.align === 'center' ? 0.5 : 0;
+          ed.x -= room * k;
+          ed.wrap = Math.min(PAGE_W, b.w + room);
+        }
+        start = { x: ed.x, y: ed.y, w: ed.wrap, h: Math.max(b.h, ed.height ?? 0), height: ed.height };
+      }
+      drag = { id: e.pointerId, x0: p.x, y0: p.y, ex: ed.x, ey: ed.y, side, start };
     });
     frame.addEventListener('pointermove', (e) => {
       const ed = this.editor;
       if (!ed || !drag || drag.id !== e.pointerId) return;
       const p = this.toLogical(e.clientX, e.clientY);
       const dx = p.x - drag.x0;
-      const min = textMinWidth(ed.size);
-      const r1 = (v: number) => Math.round(v * 10) / 10;
-      if (drag.side && Math.abs(dx) * this.scale >= 2) lastEdgeTap = -Infinity; // a drag, not a tap
-      if (drag.side === 'r') {
-        ed.wrap = r1(Math.min(PAGE_W, Math.max(min, drag.w0 + dx)));
-      } else if (drag.side === 'l') {
-        // The right edge stays put.
-        const right = drag.ex + drag.w0;
-        ed.x = r1(Math.min(right - min, Math.max(right - PAGE_W, drag.ex + dx)));
-        ed.wrap = r1(right - ed.x);
+      const dy = p.y - drag.y0;
+      if (drag.side && Math.hypot(dx, dy) * this.scale >= 2) lastEdgeTap = -Infinity; // a drag, not a tap
+      if (drag.side && drag.start) {
+        const text = ed.el.value || ' ';
+        const r = resizeTextBox(drag.start, drag.side, dx, dy, textMinWidth(ed.size), (w) => layoutText(text, ed.size, ed.style, drag!.start!.x, w).h);
+        ed.x = r.x;
+        ed.y = r.y;
+        ed.wrap = r.wrap;
+        ed.height = r.height;
       } else {
-        ed.x = r1(drag.ex + dx);
-        ed.y = r1(drag.ey + p.y - drag.y0);
+        // Moved, but kept on the page (its sides and top: there is no scrolling past them).
+        const r1 = (v: number) => Math.round(v * 10) / 10;
+        const w = Math.min(PAGE_W, layoutText(ed.el.value || ' ', ed.size, ed.style, drag.ex, ed.wrap).w);
+        ed.x = r1(Math.min(PAGE_W - w, Math.max(0, drag.ex + dx)));
+        ed.y = r1(Math.max(0, drag.ey + dy));
       }
       this.positionEditor();
     });
@@ -1573,7 +1721,8 @@ export class Board {
     const s = this.scale;
     const w = el.offsetWidth;
     const centre = ((box.minX + box.maxX) / 2 - this.scrollX) * s;
-    const top = (box.minY - this.scrollY) * s - gap - el.offsetHeight - 10;
+    // Clear of the frame around a box being typed (16 px: its top edge moves and resizes the box).
+    const top = (box.minY - this.scrollY) * s - gap - el.offsetHeight - 22;
     el.style.left = `${Math.max(8, Math.min(centre - w / 2, this.viewW - w - 8))}px`;
     // No room above (top of the view): put it below the box instead.
     el.style.top = `${top >= 8 ? top : (box.maxY - this.scrollY) * s + 22 + gap}px`; // clear of the drag frame
@@ -1627,7 +1776,7 @@ export class Board {
       if (c.s.tool !== 'text') continue;
       const b = layoutText(c.s.text ?? '', c.s.width, c.s.font, c.s.points[0], textWrap(c.s));
       c.maxX = c.minX + b.w;
-      c.maxY = c.minY + b.h;
+      c.maxY = c.minY + Math.max(b.h, textHeight(c.s) ?? 0);
       c.lines = b.lines;
     }
     this.positionEditor();
@@ -1644,6 +1793,7 @@ export class Board {
     const ed = this.editor;
     if (!ed) return;
     this.editor = null;
+    this.editorBottom = 0;
     ed.el.remove();
     ed.frame.remove();
     this.hideTextBar();
@@ -1662,15 +1812,20 @@ export class Board {
     const style = cleanStyle(ed.style);
     const same = (a: TextStyle, b: TextStyle) => JSON.stringify(cleanStyle(a)) === JSON.stringify(cleanStyle(b));
     const oldWrap = old ? textWrap(old.s) : null;
-    const sameWrap = oldWrap == null ? ed.wrap == null : ed.wrap != null && Math.abs(oldWrap - ed.wrap) < 0.05;
+    const near = (a: number | null, b: number | null) => (a == null ? b == null : b != null && Math.abs(a - b) < 0.05);
+    const sameWrap = near(oldWrap, ed.wrap) && near(old ? textHeight(old.s) : null, ed.wrap == null ? null : ed.height);
     const samePlace = old && sameWrap && Math.abs(old.s.points[0] - ed.x) < 0.05 && Math.abs(old.s.points[1] - ed.y) < 0.05;
+    // Unchanged here: nothing to save (and a box deleted elsewhere stays deleted).
     if (old && samePlace && text === old.s.text && ed.size === old.s.width && ed.color === old.s.color && same(style, old.s.font ?? {})) return;
-    if (old) {
-      this.strokes = this.strokes.filter((c) => c !== old);
-      this.byId.delete(old.s.id);
+    // Changed here, but deleted or replaced on another device meanwhile: what was typed becomes a new box.
+    const prev = ed.gone ? null : old;
+    if (prev) {
+      // By id: the box on the board may be a newer copy of it (changed on another device meanwhile).
+      this.strokes = this.strokes.filter((c) => c.s.id !== prev.s.id);
+      this.byId.delete(prev.s.id);
     }
     if (!text) {
-      if (old) this.cb.onStrokesRemoved([old.s]);
+      if (prev) this.cb.onStrokesRemoved([prev.s]);
       return;
     }
     const stroke: Stroke = {
@@ -1679,14 +1834,14 @@ export class Board {
       tool: 'text',
       color: ed.color,
       width: ed.size,
-      points: textPoints(ed.x, ed.y, ed.wrap),
+      points: textPoints(ed.x, ed.y, ed.wrap, ed.height),
       text,
       ...(isPlain(style) ? {} : { font: style }),
-      created_at: old?.s.created_at ?? new Date(this.topTime()).toISOString(),
+      created_at: prev?.s.created_at ?? new Date(this.topTime()).toISOString(),
     };
     this.cache(stroke);
     this.invalidate('ink', 'bg', 'margin');
-    if (old) this.cb.onStrokesReplaced([old.s], [stroke]);
+    if (prev) this.cb.onStrokesReplaced([prev.s], [stroke]);
     else this.cb.onStrokesAdded([stroke]);
   }
 
@@ -1779,11 +1934,29 @@ export class Board {
     this.cb.onStrokesReplaced(before, after);
   }
 
-  /** The resize handle sits on the selection's bottom-right corner. */
+  /** The resize handle sits on the selection's bottom-right corner (one text box has its edges instead). */
   private onHandle(x: number, y: number): boolean {
     const b = this.selectionBox();
-    if (!b) return false;
+    if (!b || this.oneTextBox()) return false;
     return Math.hypot(x - b.maxX, y - b.maxY) <= 18 / this.scale;
+  }
+
+  /** The text box, when the selection is exactly one. */
+  private oneTextBox(): Cached | null {
+    if (this.selection.size !== 1) return null;
+    const [c] = this.selection;
+    return c.s.tool === 'text' ? c : null;
+  }
+
+  /** One text box selected: the edge or corner of its box at (x, y), which resizes the box. */
+  private textHandle(x: number, y: number): BoxEdge | null {
+    const b = this.oneTextBox() && this.selectionBox();
+    if (!b) return null;
+    const near = 12 / this.scale;
+    if (x < b.minX - near || x > b.maxX + near || y < b.minY - near || y > b.maxY + near) return null;
+    const v = Math.abs(y - b.minY) <= near ? 't' : Math.abs(y - b.maxY) <= near ? 'b' : '';
+    const h = Math.abs(x - b.minX) <= near ? 'l' : Math.abs(x - b.maxX) <= near ? 'r' : '';
+    return ((v + h) || null) as BoxEdge | null;
   }
 
   // ----------------------------- pictures -----------------------------
@@ -1796,6 +1969,13 @@ export class Board {
     if (h > maxH) {
       w *= maxH / h;
       h = maxH;
+    }
+    // A tiny picture (an icon, a 1-pixel image) comes in big enough to see and grab, within the
+    // same limits.
+    const grow = Math.min(48 / Math.max(0.01, Math.min(w, h)), 600 / Math.max(0.01, w), maxH / Math.max(0.01, h));
+    if (grow > 1) {
+      w *= grow;
+      h *= grow;
     }
     const cx = this.scrollX + this.viewW / this.scale / 2 + offset;
     const cy = this.scrollY + this.viewH / this.scale / 2 + offset;
@@ -1919,11 +2099,40 @@ export class Board {
 
   private finishMove(dx: number, dy: number) {
     this.invalidate('ink', 'live');
+    ({ dx, dy } = this.keepOnPage(dx, dy));
     if (Math.hypot(dx, dy) < 1) return;
     const before = [...this.selection].map((c) => c.s);
     const after = before.map((s) => moved(s, dx, dy));
     this.replaceCached(before, after);
     this.cb.onStrokesReplaced(before, after);
+  }
+
+  /** The selection's bounds (page units, without the padding drawn around it). */
+  private selectionBounds() {
+    if (!this.selection.size) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const c of this.selection) {
+      minX = Math.min(minX, c.minX);
+      minY = Math.min(minY, c.minY);
+      maxX = Math.max(maxX, c.maxX);
+      maxY = Math.max(maxY, c.maxY);
+    }
+    return { minX, minY, maxX, maxY };
+  }
+
+  /**
+   * A shift of the selection, limited so it stays on the page: nothing can be scrolled to past the
+   * page's top or its sides, so whatever went there would be out of reach for good. (Something
+   * already partly off the page comes back onto it.)
+   */
+  private keepOnPage(dx: number, dy: number): { dx: number; dy: number } {
+    const b = this.selectionBounds();
+    if (!b) return { dx, dy };
+    const w = b.maxX - b.minX;
+    return {
+      dx: w >= PAGE_W ? -b.minX : Math.min(PAGE_W - b.maxX, Math.max(-b.minX, dx)),
+      dy: Math.max(-b.minY, dy),
+    };
   }
 
   /** Swap cached strokes for new versions and keep them selected. */
@@ -1950,10 +2159,11 @@ export class Board {
     if (!this.selection.size) return;
     // Copies go on top, in the same order as their originals (a millisecond apart, so that order holds).
     const now = this.topTime();
+    const { dx, dy } = this.keepOnPage(24, 24); // beside the originals, on the page
     const copies = [...this.selection]
       .map((c) => c.s)
       .sort(stackOrder)
-      .map((s, i) => ({ ...moved(s, 24, 24, uuid()), created_at: new Date(now + i).toISOString() }));
+      .map((s, i) => ({ ...moved(s, dx, dy, uuid()), created_at: new Date(now + i).toISOString() }));
     this.selection = new Set(copies.map((s) => this.cache(s)));
     this.invalidate('ink', 'bg', 'live', 'margin');
     this.cb.onStrokesAdded(copies);
@@ -2070,6 +2280,13 @@ export class Board {
     }
     if (a.move) return this.finishMove(a.move.dx, a.move.dy);
     if (a.scale) return this.finishScale(a.scale.f, a.scale.ax, a.scale.ay);
+    if (a.textResize) {
+      const { c, next } = a.textResize;
+      if (next === c.s || JSON.stringify(next.points) === JSON.stringify(c.s.points)) return this.invalidate('ink', 'live');
+      this.replaceCached([c.s], [next]);
+      this.cb.onStrokesReplaced([c.s], [next]);
+      return;
+    }
     if (a.kind === 'erase') {
       if (this.tool === 'eraser' && a.pointerType !== 'mouse') this.eraserCursor = null;
       if (a.erased.length) this.cb.onStrokesRemoved(a.erased.map((c) => c.s));
@@ -2279,7 +2496,7 @@ export class Board {
     for (const pass of [true, false])
       for (const c of this.strokes) {
         if ((c.s.tool === 'image') !== pass) continue;
-        if (c.maxY < y0 || c.minY > y1 || c === hidden || (dragging && this.selection.has(c))) continue;
+        if (c.maxY < y0 || c.minY > y1 || c.s.id === hidden?.s.id || (dragging && this.selection.has(c))) continue;
         this.drawStroke(ctx, c);
       }
   }
@@ -2465,6 +2682,12 @@ export class Board {
       for (const pass of [true, false]) for (const c of preview) if ((c.s.tool === 'image') === pass) this.drawStroke(ctx, c);
       box = { minX: ax + (box.minX - ax) * f, minY: ay + (box.minY - ay) * f, maxX: ax + (box.maxX - ax) * f, maxY: ay + (box.maxY - ay) * f };
     }
+    if (box && a?.textResize) {
+      // Resizing a text box: draw it at its new size (the text keeps its size and wraps).
+      const c = this.measure(a.textResize.next);
+      this.drawStroke(ctx, c);
+      box = { minX: c.minX - 6, minY: c.minY - 6, maxX: c.maxX + 6, maxY: c.maxY + 6 };
+    }
     if (box) {
       const dx = a?.move?.dx ?? 0;
       const dy = a?.move?.dy ?? 0;
@@ -2476,12 +2699,17 @@ export class Board {
       ctx.lineWidth = 1.5 / this.scale;
       ctx.strokeStyle = P.select;
       ctx.strokeRect(box.minX, box.minY, box.maxX - box.minX, box.maxY - box.minY);
-      // Resize handle.
+      // Resize handles: one text box has them on every edge and corner (they resize the box, not the
+      // text); anything else, on the bottom-right corner (it scales the selection).
       const hs = 7 / this.scale;
       ctx.setLineDash([]);
       ctx.fillStyle = P.handle;
-      ctx.fillRect(box.maxX - hs, box.maxY - hs, hs * 2, hs * 2);
-      ctx.strokeRect(box.maxX - hs, box.maxY - hs, hs * 2, hs * 2);
+      const mx = (box.minX + box.maxX) / 2, my = (box.minY + box.maxY) / 2;
+      const spots = this.oneTextBox() ? [[box.minX, box.minY], [mx, box.minY], [box.maxX, box.minY], [box.maxX, my], [box.maxX, box.maxY], [mx, box.maxY], [box.minX, box.maxY], [box.minX, my]] : [[box.maxX, box.maxY]];
+      for (const [hx, hy] of spots) {
+        ctx.fillRect(hx - hs, hy - hs, hs * 2, hs * 2);
+        ctx.strokeRect(hx - hs, hy - hs, hs * 2, hs * 2);
+      }
       ctx.restore();
     }
     this.positionSelectBar(box);

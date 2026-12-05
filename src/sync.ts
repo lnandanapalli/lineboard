@@ -3,7 +3,7 @@ import { StoreError } from './store/store';
 import type { Stroke } from './types';
 import { lsDel, lsGet, lsSet, uuid } from './util';
 
-type Op = { kind: 'upsert'; strokes: Stroke[] } | { kind: 'delete'; ids: string[] };
+export type Op = { kind: 'upsert'; strokes: Stroke[] } | { kind: 'delete'; ids: string[] };
 /** One queued change, stored on its own (see SyncQueue). `order` keeps changes in the order made. */
 interface Entry {
   id: string;
@@ -36,7 +36,13 @@ export class SyncQueue {
   state: SyncState = 'saved';
   onState: (s: SyncState) => void = () => {};
   /** A change the server will never accept (e.g. a fair-use limit) was dropped: tell the user why. */
-  onDropped: (message: string, error: StoreError) => void = () => {};
+  onDropped: (message: string, error: StoreError, op: Op) => void = () => {};
+  /**
+   * A change the server refused for good: the change to send in its place, at its place in the
+   * queue (so changes made after it still come after it), or null to drop it. Throwing tries the
+   * same change again later.
+   */
+  rescue: ((op: Op, error: StoreError) => Promise<Op | null>) | null = null;
   /** The browser's storage is full: waiting changes are kept in memory only, so closing the page would lose them. */
   onStorageFull: () => void = () => {};
   /** A save failed and will be tried again; `first` is true for the first failure in a row. */
@@ -226,15 +232,32 @@ export class SyncQueue {
         else await this.store.deleteStrokes(e.op.ids);
         if (!this.forget(e)) throw new Error('Could not update the local save queue.');
         delay = 0;
-      } catch (err) {
+      } catch (caught) {
+        let err = caught;
         if (err instanceof StoreError && err.permanent) {
           // Rewritten meanwhile (a note in it was deleted): send what is left instead of dropping it.
           this.load();
           const now = this.entries.find((x) => x.id === e.id);
           if (now && JSON.stringify(now.op) !== JSON.stringify(e.op)) continue;
+          const rescued = this.rescue ? await this.rescue(e.op, err).then((op) => ({ op }), (error: unknown) => ({ error })) : { op: null };
+          if ('error' in rescued) {
+            // Could not tell what to do with it now (offline): try again later, like any failed save.
+            err = rescued.error;
+          } else if (rescued.op) {
+            this.load();
+            const still = this.entries.find((x) => x.id === e.id);
+            if (still && JSON.stringify(still.op) === JSON.stringify(e.op)) {
+              const next = { ...still, op: rescued.op };
+              this.write(next);
+              this.entries = this.entries.map((x) => (x.id === e.id ? next : x));
+            }
+            continue;
+          }
+        }
+        if (err instanceof StoreError && err.permanent) {
           console.error('Dropping unsavable change:', err.message);
           if (this.forget(e)) {
-            this.onDropped(err.message, err);
+            this.onDropped(err.message, err, e.op);
             continue;
           }
         }

@@ -632,14 +632,27 @@ html[data-rotation="90"] .settings-modal, html[data-rotation="270"] .settings-mo
 
 .text-frame { position: absolute; z-index: 2; cursor: move; touch-action: none; border-radius: 6px; }
 @media (hover: hover) { .text-frame:hover { background: rgba(37, 99, 235, 0.07); } }
-/* Its left and right edges set the box's width: the usual resize cursor, and a grip to grab on touch. */
-.text-resize { position: absolute; top: 0; bottom: 0; width: 16px; cursor: ew-resize; touch-action: none; }
+/* Its edges and corners resize the box (the text keeps its size): the usual resize cursors, and
+   grips to grab on touch. The sides take their whole length; the top and bottom a grip in their
+   middle, so the rest of the frame still moves the box. */
+.text-resize { position: absolute; touch-action: none; }
+.text-resize.l, .text-resize.r { top: 16px; bottom: 16px; width: 16px; cursor: ew-resize; }
 .text-resize.l { left: 0; }
 .text-resize.r { right: 0; }
+.text-resize.t, .text-resize.b { left: calc(50% - 22px); width: 44px; height: 16px; cursor: ns-resize; }
+.text-resize.t { top: 0; }
+.text-resize.b { bottom: 0; }
+.text-resize.tl, .text-resize.tr, .text-resize.bl, .text-resize.br { width: 16px; height: 16px; }
+.text-resize.tl { left: 0; top: 0; cursor: nwse-resize; }
+.text-resize.br { right: 0; bottom: 0; cursor: nwse-resize; }
+.text-resize.tr { right: 0; top: 0; cursor: nesw-resize; }
+.text-resize.bl { left: 0; bottom: 0; cursor: nesw-resize; }
 .text-resize::after {
-  content: ''; position: absolute; left: 5px; top: 50%; width: 6px; height: 28px; max-height: calc(100% - 24px); transform: translateY(-50%);
-  border-radius: 3px; background: var(--panel); border: 1.5px solid var(--accent); box-sizing: border-box;
+  content: ''; position: absolute; border-radius: 3px; background: var(--panel); border: 1.5px solid var(--accent); box-sizing: border-box;
 }
+.text-resize.l::after, .text-resize.r::after { left: 5px; top: 50%; width: 6px; height: 28px; max-height: 100%; transform: translateY(-50%); }
+.text-resize.t::after, .text-resize.b::after { top: 5px; left: 50%; height: 6px; width: 28px; max-width: 100%; transform: translateX(-50%); }
+.text-resize.tl::after, .text-resize.tr::after, .text-resize.bl::after, .text-resize.br::after { left: 4px; top: 4px; width: 8px; height: 8px; border-radius: 2px; }
 
 /* ----- Text format bar (above a text box being typed, or selected text boxes) ----- */
 .text-bar {

@@ -3,8 +3,8 @@ import { Board, PAGE_W } from './board';
 import { SettingsPanel } from './ui/Settings';
 import type { AccountSecurity } from './account';
 import { icons } from './icons';
-import { GoneError, type Store } from './store/store';
-import { SyncQueue, type SyncState } from './sync';
+import { GoneError, type Store, type StoreError } from './store/store';
+import { SyncQueue, type Op, type SyncState } from './sync';
 import { prepareImage } from './images';
 import { withDefaults, type AppUser, type BoardMode, type Flags, type Notebook, type NoteMeta, type Settings, type Stroke, type Tool, DEFAULT_NOTEBOOK_NAME, TRASH_DAYS } from './types';
 import { actionMenu, closeOpenMenu, popover } from './ui/overlays';
@@ -153,9 +153,65 @@ export class App {
   private history: VersionRecorder;
   private historyPanel: HistoryPanel | null = null;
 
-  private saveSettingsDebounced = debounce(() => {
-    this.store.saveSettings(this.settings).catch((e) => console.warn('Settings not saved', e));
-  }, 800);
+  private saveSettingsDebounced = debounce(() => void this.saveSettings(), 800);
+
+  /** The settings as last loaded from or saved to the store: what this device changed since differs from it. */
+  private settingsBase: Settings | null = null;
+
+  /**
+   * Save the settings changed on this device, on top of what is saved now: another device may have
+   * changed others meanwhile, and saving this device's whole (older) copy would undo those.
+   */
+  private async saveSettings() {
+    try {
+      const base = this.settingsBase;
+      const mine = structuredClone(this.settings);
+      let next = this.settings;
+      if (base) {
+        const remote = withDefaults((await this.store.loadSettings().catch(() => null)) ?? base);
+        const merged = { ...remote } as Record<string, unknown>;
+        for (const k of Object.keys(this.settings) as (keyof Settings)[])
+          if (JSON.stringify(this.settings[k]) !== JSON.stringify(base[k])) merged[k] = this.settings[k];
+        next = merged as unknown as Settings;
+      }
+      // A copy: what is saved, even if the settings change while it is on its way.
+      next = structuredClone(next);
+      await this.store.saveSettings(next);
+      this.settingsBase = structuredClone(next);
+      // Show what was saved, with any change made here meanwhile on top (that one is saved next).
+      const shown = structuredClone(next) as unknown as Record<string, unknown>;
+      for (const k of Object.keys(this.settings) as (keyof Settings)[])
+        if (JSON.stringify(this.settings[k]) !== JSON.stringify(mine[k])) shown[k] = this.settings[k];
+      this.takeSettings(shown as unknown as Settings);
+    } catch (e) {
+      console.warn('Settings not saved', e);
+    }
+  }
+
+  /** Settings saved elsewhere: take the ones not changed here since the last load or save. */
+  private async pullSettings() {
+    const base = this.settingsBase;
+    if (!base) return;
+    const remote = await this.store.loadSettings().catch(() => null);
+    if (!remote || this.settingsBase !== base) return;
+    const next = withDefaults(remote);
+    const merged = { ...next } as Record<string, unknown>;
+    for (const k of Object.keys(this.settings) as (keyof Settings)[])
+      if (JSON.stringify(this.settings[k]) !== JSON.stringify(base[k])) merged[k] = this.settings[k];
+    this.settingsBase = structuredClone(next);
+    this.takeSettings(merged as unknown as Settings);
+  }
+
+  /** Show settings that came from the store (when they differ from what is shown). */
+  private takeSettings(next: Settings) {
+    if (JSON.stringify(next) === JSON.stringify(this.settings)) return;
+    this.settings = next;
+    lsSet(this.lsKey('settings'), this.settings);
+    this.board.updateSettings(this.settings);
+    this.renderToolOptions();
+    this.renderMode();
+    this.settingsPanel?.refreshLists();
+  }
 
   constructor(
     readonly store: Store,
@@ -169,13 +225,15 @@ export class App {
       if (id === this.current?.id) return this.loadedNote === id ? this.board.allStrokes() : null;
       return this.queue.overlay(id, await this.store.loadStrokes(id));
     });
-    this.queue.onDropped = (m, e) => {
-      // Ink for a note deleted elsewhere has nowhere to go: say what happened and catch up.
-      if (e instanceof GoneError) {
-        toast('Not saved: this note was deleted on another device.', 'error');
-        void this.resync();
-      } else toast('Not saved: ' + m, 'error');
+    this.queue.onDropped = (m, e, op) => {
+      // Ink for a note deleted elsewhere (for good) has nowhere to go: it goes into a new note instead
+      // of being lost.
+      if (e instanceof GoneError && op.kind === 'upsert') toast(`Ink for a note deleted on another device could not be kept: ${m}`, 'error');
+      else if (e instanceof GoneError) void this.resync(); // removing ink from a note that is gone: nothing to do
+      else toast('Not saved: ' + m, 'error');
     };
+    // Ink for a note deleted elsewhere (for good) has nowhere to go: it goes into a new note instead.
+    this.queue.rescue = (op, e) => this.rescueInk(op, e);
     // On this device, a save fails only when its storage is full: say so (once per run of failures).
     this.queue.onRetry = (e, first) => {
       if (first && this.store.mode === 'local' && e instanceof Error) toast(e.message, 'error');
@@ -223,6 +281,13 @@ export class App {
       },
       { signal: this.abort.signal },
     );
+    // While the tab is in view: check the open note for changes made elsewhere (a cheap look at the
+    // note's row), and catch up when there are.
+    const watch = setInterval(() => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      void this.ready.then(() => this.checkOpenNote());
+    }, 20_000);
+    this.abort.signal.addEventListener('abort', () => clearInterval(watch));
     this.bindKeys();
     this.ready = new Promise((resolve) => (this.started = resolve)).then(() => this.init());
   }
@@ -307,6 +372,7 @@ export class App {
         this.renderToolOptions();
         this.renderMode();
       }
+      this.settingsBase = remote ? structuredClone(this.settings) : null;
     } catch (e) {
       console.warn('Could not load settings', e);
     }
@@ -383,12 +449,24 @@ export class App {
    * Catch up with changes made elsewhere (another device, another tab): reload the lists and, if the
    * open notebook or note is no longer there, move to one that is.
    */
-  private async resync() {
+  private async resync(opts: { explained?: boolean } = {}) {
     if (this.resyncing) return this.resyncing;
     this.resyncing = (async () => {
       if (!(await this.loadLibrary(true))) return; // offline: keep what is on screen
       const book = this.notebooks.find((b) => b.id === this.currentBook?.id && !b.archived_at);
       const note = this.notes.find((n) => n.id === this.current?.id && n.notebook_id === book?.id);
+      // The open note left its notebook on another device: say where it went, rather than just
+      // showing another note.
+      const was = this.current;
+      if (was && !note && !opts.explained) {
+        const name = `“${was.title || 'Untitled'}”`;
+        const moved = this.notes.find((n) => n.id === was.id);
+        const to = moved && this.notebooks.find((b) => b.id === moved.notebook_id);
+        if (this.trashedNotes.some((n) => n.id === was.id)) toast(`${name} was moved to the trash on another device.`);
+        else if (to) toast(`${name} was moved to “${to.name}” on another device.`);
+        else if (moved?.archived_at) toast(`${name} was archived on another device.`);
+        else if (!moved) toast(`${name} was deleted on another device.`);
+      }
       if (!book) {
         this.current = null;
         await this.switchNotebook(this.activeBooks()[0]);
@@ -397,6 +475,7 @@ export class App {
         if (note) {
           this.current = note;
           this.setTitle(note.title); // the title field keeps what is being typed (ui/AppScreen.tsx)
+          await this.refreshOpenNote();
         } else if (this.current) {
           this.current = null;
           const next = this.visibleNotes()[0];
@@ -406,10 +485,102 @@ export class App {
       }
       this.renderNoteList();
       this.settingsPanel?.refreshLists();
+      await this.pullSettings();
     })().finally(() => (this.resyncing = null));
     return this.resyncing;
   }
   private resyncing: Promise<void> | null = null;
+
+  /** The open note's stamp when last checked (see Store.noteStamp). */
+  private noteStampSeen: { id: string; stamp: string | null } | null = null;
+
+  /** Has the open note changed elsewhere since the last look? Then catch up. */
+  private async checkOpenNote() {
+    const n = this.current;
+    if (!n || !this.store.noteStamp || this.resyncing) return;
+    let stamp: string | null;
+    try {
+      stamp = await this.store.noteStamp(n.id);
+    } catch {
+      return; // offline: try again later
+    }
+    if (this.current?.id !== n.id) return;
+    const seen = this.noteStampSeen?.id === n.id ? this.noteStampSeen.stamp : undefined;
+    // The stamp moves on only once the change is on screen (refreshOpenNote): one that could not be
+    // shown yet (a version being looked at, a failed load) is tried again at the next check.
+    if (seen === undefined) this.noteStampSeen = { id: n.id, stamp };
+    else if (seen !== stamp) await this.resync();
+  }
+
+  /**
+   * A save the store refused for good (see SyncQueue.rescue). Ink for a note deleted for good on
+   * another device goes into a new note instead of being lost: one new note per deleted note, however
+   * many saves its ink was in. The queue sends it in the failed save's place, so an erase or undo
+   * made after it still comes after it. Throws to try again later when it cannot tell (offline).
+   */
+  private async rescueInk(op: Op, e: StoreError): Promise<Op | null> {
+    if (!(e instanceof GoneError) || op.kind !== 'upsert') return null;
+    const to = new Map<string, string>();
+    for (const id of new Set(op.strokes.map((st) => st.note_id))) {
+      // Throws when offline: tried again later.
+      const stamp = this.store.noteStamp ? await this.store.noteStamp(id) : null;
+      if (stamp !== null) continue;
+      let made = this.recovered.get(id);
+      if (!made) {
+        const old = [...this.notes, ...this.trashedNotes].find((n) => n.id === id);
+        const title = `Recovered from “${clip(old?.title || 'Untitled', MAX_NOTE_TITLE - 20)}”`;
+        made = (async () => {
+          await this.loadLibrary(true);
+          const book = this.notebooks.find((b) => b.id === this.currentBook?.id && !b.archived_at) ?? this.activeBooks()[0];
+          if (!book) throw new Error('There is no notebook to put it in.');
+          const n = await this.store.createNote(title, book.id);
+          this.notes.push(n);
+          this.renderNoteList();
+          // After catching up, which may say the note was deleted: this is what matters.
+          void this.resync().then(() =>
+            toast(`A note was deleted on another device while this one still had ink to save for it. That ink is in a new note, ${title}.`),
+          );
+          return n;
+        })();
+        this.recovered.set(id, made);
+        made.catch(() => {
+          if (this.recovered.get(id) === made) this.recovered.delete(id); // try again with the next save
+        });
+      }
+      to.set(id, (await made).id);
+    }
+    // Every note is still there: a passing failure, tried again later.
+    if (!to.size) throw new Error('The note is still there; trying again.');
+    return { kind: 'upsert', strokes: op.strokes.map((st) => (to.has(st.note_id) ? { ...st, note_id: to.get(st.note_id)! } : st)) };
+  }
+  /** For each note deleted elsewhere whose ink is being recovered: the note that takes it. */
+  private recovered = new Map<string, Promise<NoteMeta>>();
+
+  /** Bumped by every change made here, so a reload that overlapped one is not shown (it would undo it). */
+  private changes = 0;
+
+  /**
+   * Show the open note's ink as it is saved now (changes made elsewhere), with this device's waiting
+   * changes on top. Skipped, to be tried again later, while this device has changes on their way to
+   * the store or one is made during the load: the loaded copy might not have them yet.
+   */
+  private async refreshOpenNote() {
+    const n = this.current;
+    if (!n || this.loadedNote !== n.id || this.queue.state !== 'saved') return;
+    const before = this.changes;
+    let loaded: Stroke[];
+    let stamp: string | null | undefined;
+    try {
+      // The stamp before the ink: a change made between the two is seen again at the next check.
+      stamp = this.store.noteStamp ? await this.store.noteStamp(n.id) : undefined;
+      loaded = await this.store.loadStrokes(n.id);
+    } catch {
+      return; // offline: keep what is on screen
+    }
+    if (this.current?.id !== n.id || this.loadedNote !== n.id || this.changes !== before || this.queue.state !== 'saved') return;
+    if (!this.board.refreshStrokes(n.id, this.queue.overlay(n.id, loaded))) return;
+    if (stamp !== undefined) this.noteStampSeen = { id: n.id, stamp };
+  }
 
   /**
    * An action failed because its note or notebook is gone (deleted elsewhere): say so and catch up.
@@ -418,7 +589,7 @@ export class App {
   private async gone(e: unknown, action: string) {
     if (!(e instanceof GoneError)) return false;
     toast(`${action} failed. ${e.message}`, 'error');
-    await this.resync();
+    await this.resync({ explained: true });
     return true;
   }
 
@@ -822,6 +993,7 @@ export class App {
 
   /** Persist an action. `toBoard` also updates the canvas (for undo/redo; live input already did). */
   private apply(a: Action, toBoard: boolean) {
+    this.changes++;
     if (a.type === 'replace') {
       if (toBoard) {
         this.board.removeStrokes(a.from.map((s) => s.id));
@@ -1114,11 +1286,16 @@ export class App {
     this.board.setStrokes(n.id, []);
     this.board.setLoading(true);
     try {
+      // Where the note stands as it loads, for the check for changes made elsewhere (checkOpenNote).
+      const stamp = this.store.noteStamp?.(n.id).catch(() => undefined);
       const loaded = await this.store.loadStrokes(n.id);
       if (token !== this.loadToken) return;
       const strokes = this.queue.overlay(n.id, loaded);
       this.board.setStrokes(n.id, strokes);
       this.loadedNote = n.id;
+      void stamp?.then((st) => {
+        if (st !== undefined && this.current?.id === n.id) this.noteStampSeen = { id: n.id, stamp: st };
+      });
       void this.history.opened(n.id, strokes);
     } catch (e) {
       if (token !== this.loadToken) return;
@@ -1270,7 +1447,7 @@ export class App {
   /** Something in the trash was restored elsewhere while it was being deleted here: it was kept. */
   private async keptRestored(what: string) {
     toast(`${what} was restored on another device, so it was not deleted.`);
-    await this.resync();
+    await this.resync({ explained: true });
   }
 
   /** Notes in the trash notebook itself (not those inside a notebook in the trash). */
@@ -1551,7 +1728,7 @@ export class App {
           try {
             n = await this.store.createNote(title, book);
           } catch (e) {
-            if (e instanceof GoneError) void this.resync(); // its notebook was deleted elsewhere
+            if (e instanceof GoneError) void this.resync({ explained: true }); // its notebook was deleted elsewhere (the caller says so)
             throw e;
           }
           // The copy's strokes keep their order: their times stay as they were.

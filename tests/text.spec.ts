@@ -330,8 +330,8 @@ test('while typing, the frame around the box shows the move cursor and drags the
   await expect(frame).toHaveCSS('cursor', 'move');
   const fb = (await frame.boundingBox())!;
   const eb = (await editor.boundingBox())!;
-  // Press the band above the text and drag right and down.
-  const sx = eb.x + eb.width / 2, sy = fb.y + 3;
+  // Press the band above the text (beside the grip in its middle, which resizes) and drag right and down.
+  const sx = fb.x + 20, sy = fb.y + 3;
   await send(cdp, 'touchStart', [tp(sx, sy, PEN, 1)]);
   for (let i = 1; i <= 6; i++) await send(cdp, 'touchMove', [tp(sx + i * 15, sy + i * 5, PEN, 1)]);
   await send(cdp, 'touchEnd', []);

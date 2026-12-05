@@ -623,6 +623,14 @@ export class SupabaseStore implements Store {
 
   // ----------------------------- strokes -----------------------------
 
+  async noteStamp(noteId: string): Promise<string | null> {
+    await this.probeCols();
+    const { data, error } = await this.sb.from('notes').select(this.noteCols()).eq('id', noteId).limit(1);
+    check(error);
+    const row = (data ?? [])[0];
+    return row ? JSON.stringify(row) : null;
+  }
+
   async loadStrokes(noteId: string): Promise<Stroke[]> {
     await this.supportsText();
     const rows: StrokeRow[] = [];
