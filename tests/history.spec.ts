@@ -523,3 +523,23 @@ test('a note opened with changes left over saves no version when only the stored
   })).toBe(0);
   expect((await localVersions(page)).filter((v) => v.note_id === first.id)).toHaveLength(1);
 });
+
+test('what is drawn next goes on top even when strokes are timed ahead of the clock (as after a big restore)', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  const first = (await notes(page))[0];
+  await draw(cdp, geo, 50);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(1);
+  const ahead = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  await page.evaluate(([id, at]) => {
+    const k = 'lb-local-strokes-' + id;
+    localStorage.setItem(k, JSON.stringify((JSON.parse(localStorage.getItem(k)!) as { created_at: string }[]).map((s) => ({ ...s, created_at: at }))));
+  }, [first.id, ahead]);
+  await page.reload();
+  await page.locator('.canvas-area[data-note]:not([aria-busy])').waitFor();
+  const { cdp: cdp2, geo: geo2 } = await attachBoard(page);
+  await draw(cdp2, geo2, 300, 1);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  const times = ((await notes(page))[0].strokes as unknown as { created_at: string }[]).map((s) => Date.parse(s.created_at)).sort((a, b) => a - b);
+  expect(times[0]).toBe(Date.parse(ahead));
+  expect(times[1]).toBeGreaterThan(Date.parse(ahead));
+});

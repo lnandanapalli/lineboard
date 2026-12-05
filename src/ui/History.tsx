@@ -237,8 +237,11 @@ export class HistoryPanel {
     this.close();
     // What comes back goes on top of what stayed, in the version's order: they get new times in that
     // order (a version's own times may be missing or equal, and would leave the order to chance).
-    const kept = live.filter((s) => !plan.remove.includes(s));
-    const after = Math.max(Date.now(), ...kept.map((s) => strokeTime(s) + 1));
+    // Ending at the clock where the strokes that stayed allow it, so nothing is timed in the future
+    // (new drawing is timed above the top stroke anyway, so it still lands on top).
+    const removed = new Set(plan.remove);
+    let after = Date.now() - plan.add.length;
+    for (const s of live) if (!removed.has(s)) after = Math.max(after, strokeTime(s) + 1);
     this.host.replaceStrokes(
       plan.remove,
       timedInOrder(plan.add, after).map((s) => fromSnap(s, this.note.id, uuid())),
