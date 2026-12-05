@@ -1,3 +1,4 @@
+import { stacked } from './stack';
 import { contentHash, IDLE_MS, MAX_WAIT_MS, toPrune, toSnap, type SnapStroke, type VersionKind, type VersionMeta } from './history';
 import type { Store } from './store/store';
 import { StoreError } from './store/store';
@@ -94,7 +95,7 @@ export class VersionRecorder {
     if (!this.isDirty(noteId)) return;
     clearTimeout(this.timers.get(noteId));
     this.timers.delete(noteId);
-    const snap = strokes.map(toSnap);
+    const snap = stacked(strokes).map(toSnap);
     void this.save(noteId, { strokes: snap }).catch(() => {});
   }
 
@@ -103,8 +104,9 @@ export class VersionRecorder {
    * history existed, or imported) gets its first version, so later changes can be compared with
    * it; one with changes left from an earlier visit gets their version now.
    */
-  async opened(noteId: string, strokes: Stroke[]) {
+  async opened(noteId: string, given: Stroke[]) {
     if (this.stopped || !(await this.enabled)) return;
+    const strokes = stacked(given);
     if (this.isDirty(noteId)) return void this.save(noteId, { strokes: strokes.map(toSnap) }).catch(() => {});
     if (this.checked.has(noteId) || !strokes.length) return;
     this.checked.add(noteId);
@@ -183,8 +185,10 @@ export class VersionRecorder {
           this.schedule(noteId, IDLE_MS);
           return null;
         }
-        snap = live.map(toSnap);
+        snap = stacked(live).map(toSnap);
       }
+      // Snapshots are in stacking order (the order the page is drawn in): the hash depends on it, and
+      // storage may list strokes in another order (an edited stroke moves to the end there).
       const hash = await contentHash(snap);
       const clean = () => {
         if ((this.changes.get(noteId) ?? 0) === startedAt) delete this.state.dirty[noteId];

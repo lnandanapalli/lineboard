@@ -1,7 +1,8 @@
 import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import type { Board } from '../board';
-import { diff, fromSnap, restorePlan, toSnap, type SnapStroke, type VersionMeta } from '../history';
+import { diff, fromSnap, restorePlan, signature, toSnap, type SnapStroke, type VersionMeta } from '../history';
+import { inStackOrder, strokeTime, timedInOrder } from '../stack';
 import { icons } from '../icons';
 import type { Store } from '../store/store';
 import type { NoteMeta, Stroke } from '../types';
@@ -148,7 +149,8 @@ export class HistoryPanel {
     const newest = await this.snap(versions[0]).catch(() => null);
     if (!newest) return this.host.recorder.isDirty(this.note.id);
     const d = diff(newest, live);
-    return d.added.size > 0 || d.removed.length > 0;
+    // The same strokes in another stacking order (brought to the front, sent back) count as new too.
+    return d.added.size > 0 || d.removed.length > 0 || newest.map(signature).join('\n') !== live.map(signature).join('\n');
   }
 
   async run(fn: () => Promise<void>) {
@@ -166,7 +168,9 @@ export class HistoryPanel {
   private snap(v: VersionMeta): Promise<SnapStroke[]> {
     let p = this.snaps.get(v.id);
     if (!p) {
-      p = this.host.store.loadVersion(v);
+      // In stacking order: older versions may list strokes in storage order (see inStackOrder), and
+      // the restore plan, the comparisons and copies all go by position.
+      p = this.host.store.loadVersion(v).then(inStackOrder);
       p.catch(() => this.snaps.delete(v.id));
       this.snaps.set(v.id, p);
     }
@@ -233,9 +237,16 @@ export class HistoryPanel {
     if (this.closed) return;
     const plan = restorePlan(live, target);
     this.close();
+    // What comes back goes on top of what stayed, in the version's order: they get new times in that
+    // order (a version's own times may be missing or equal, and would leave the order to chance).
+    // Ending at the clock where the strokes that stayed allow it, so nothing is timed in the future
+    // (new drawing is timed above the top stroke anyway, so it still lands on top).
+    const removed = new Set(plan.remove);
+    let after = Date.now() - plan.add.length;
+    for (const s of live) if (!removed.has(s)) after = Math.max(after, strokeTime(s) + 1);
     this.host.replaceStrokes(
       plan.remove,
-      plan.add.map((s) => fromSnap(s, this.note.id, uuid())),
+      timedInOrder(plan.add, after).map((s) => fromSnap(s, this.note.id, uuid())),
     );
     await recorder.save(this.note.id, { strokes: target, kind: 'restore', restoredFrom: v.created_at, force: true });
     toast(`Restored the version from ${when}.`);
@@ -247,7 +258,7 @@ export class HistoryPanel {
     const title = await dialog({ title: v ? 'Copy this version' : 'Copy this note', message: v ? `A new note with the content from ${when}.` : 'A new note with the same content.', input: clip(`${this.note.title || 'Untitled'} (copy)`, MAX_NOTE_TITLE), ok: 'Make a copy', check: keep, maxLength: MAX_NOTE_TITLE });
     if (title === null || this.closed) return;
     const strokes = v ? await this.snap(v) : this.host.board.allStrokes().map(toSnap);
-    const copy = await this.host.createNote(this.note, clip(title, MAX_NOTE_TITLE) || 'Untitled', strokes.map((s) => fromSnap(s, '', uuid())));
+    const copy = await this.host.createNote(this.note, clip(title, MAX_NOTE_TITLE) || 'Untitled', timedInOrder(strokes, Date.now() - strokes.length, true).map((s) => fromSnap(s, '', uuid())));
     if (keep.value) {
       // The versions up to this one (or all), oldest first, with their dates.
       const versions = this.s.versions;

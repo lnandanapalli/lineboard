@@ -1,5 +1,6 @@
 import type { Settings, Stroke, Tool } from './types';
 import { cutUnits, uuid } from './util';
+import { stackOrder, strokeTime } from './stack';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
@@ -151,20 +152,6 @@ function scaled(s: Stroke, ax: number, ay: number, f: number): Stroke {
 }
 
 /** A copy of a stroke moved by (dx, dy); `id` defaults to the same one. */
-/**
- * Which stroke is drawn first (further back): the older one, as stored strokes are loaded. Moving,
- * resizing or restyling keeps a stroke's age, so it keeps its place in the stack (like other
- * whiteboards, where only "bring to front" changes it); new strokes and copies are on top.
- * Times are compared as instants: the server may write the same time in another form.
- */
-function strokeTime(s: Stroke): number {
-  const t = Date.parse(s.created_at ?? '');
-  return Number.isFinite(t) ? t : 0;
-}
-function stackOrder(a: Stroke, b: Stroke): number {
-  return strokeTime(a) - strokeTime(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-}
-
 function moved(s: Stroke, dx: number, dy: number, id = s.id): Stroke {
   const p = s.points.slice();
   // Every kind keeps x, y, p triples (text: its corner; pictures: two corners), so one loop moves all.
@@ -679,6 +666,15 @@ export class Board {
     const c = this.measure(s);
     this.place(c);
     return c;
+  }
+
+  /**
+   * The time for something added on top now: the clock, or just above the top stroke when that is
+   * later (a restore or a duplicate may have timed strokes a little ahead), so it is never underneath.
+   */
+  topTime(): number {
+    const top = this.strokes[this.strokes.length - 1];
+    return Math.max(Date.now(), top ? strokeTime(top.s) + 1 : 0);
   }
 
   /** Put a stroke into the stack at its place by age (usually the top: new strokes are the newest). */
@@ -1686,7 +1682,7 @@ export class Board {
       points: textPoints(ed.x, ed.y, ed.wrap),
       text,
       ...(isPlain(style) ? {} : { font: style }),
-      created_at: old?.s.created_at ?? new Date().toISOString(),
+      created_at: old?.s.created_at ?? new Date(this.topTime()).toISOString(),
     };
     this.cache(stroke);
     this.invalidate('ink', 'bg', 'margin');
@@ -1857,10 +1853,10 @@ export class Board {
   }
 
   /** The stroke for a picture at a box, in a given note (which need not be the one shown). */
-  static imageStroke(id: string, type: string, box: { l: number; t: number; w: number; h: number }, noteId: string): Stroke {
+  static imageStroke(id: string, type: string, box: { l: number; t: number; w: number; h: number }, noteId: string, at = Date.now()): Stroke {
     const r1 = (v: number) => Math.round(v * 10) / 10;
     const { l, t, w, h } = box;
-    return { id: uuid(), note_id: noteId, tool: 'image', color: type, width: 1, points: [r1(l), r1(t), 0, r1(l + w), r1(t + h), 0], text: id, created_at: new Date().toISOString() };
+    return { id: uuid(), note_id: noteId, tool: 'image', color: type, width: 1, points: [r1(l), r1(t), 0, r1(l + w), r1(t + h), 0], text: id, created_at: new Date(at).toISOString() };
   }
 
   insertImage(id: string, type: string, bitmap: ImageBitmap, slot?: number): Stroke {
@@ -1868,7 +1864,7 @@ export class Board {
     // Into the placeholder the user was shown, if there is one; otherwise the middle of the view.
     const box = this.pictureBox(slot ?? null, bitmap.width, bitmap.height);
     if (slot != null) this.removePending(slot);
-    const stroke = Board.imageStroke(id, type, box, this.noteId);
+    const stroke = Board.imageStroke(id, type, box, this.noteId, this.topTime());
     this.images.set(id, bitmap);
     this.cache(stroke);
     this.invalidate('ink', 'bg', 'margin');
@@ -1953,7 +1949,7 @@ export class Board {
   duplicateSelection() {
     if (!this.selection.size) return;
     // Copies go on top, in the same order as their originals (a millisecond apart, so that order holds).
-    const now = Date.now();
+    const now = this.topTime();
     const copies = [...this.selection]
       .map((c) => c.s)
       .sort(stackOrder)
@@ -2086,8 +2082,8 @@ export class Board {
       if (Math.hypot(x1 - x0, y1 - y0) < 3) return; // a tap, not a shape
       // Shapes are pen strokes (see shapes.ts); some, like a crossed box, are several.
       const parts = this.shapeOf(a).filter((p) => p.length);
-      const now = new Date().toISOString();
-      const made = parts.map((points): Stroke => ({ ...this.shapeStroke(points), id: uuid(), note_id: this.noteId, created_at: now }));
+      const now = this.topTime();
+      const made = parts.map((points, i): Stroke => ({ ...this.shapeStroke(points), id: uuid(), note_id: this.noteId, created_at: new Date(now + i).toISOString() }));
       for (const st of made) this.cache(st);
       if (made.length) this.cb.onStrokesAdded(made); // one undo step for the whole shape
       return;
@@ -2109,7 +2105,7 @@ export class Board {
       color: isHL ? this.settings.highlighterColor : this.settings.penColor,
       width: isHL ? this.settings.highlighterWidth : this.settings.penWidth,
       points: a.points,
-      created_at: new Date().toISOString(),
+      created_at: new Date(this.topTime()).toISOString(),
     };
     const cached = this.cache(stroke);
     if (!this.dirty.ink) {

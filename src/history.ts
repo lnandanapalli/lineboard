@@ -89,7 +89,9 @@ export async function decodeSnapshot(bytes: Uint8Array<ArrayBuffer>): Promise<Sn
 
 /** A short fingerprint of a note's content, to skip saving a version identical to the last one. */
 export async function contentHash(strokes: SnapStroke[]): Promise<string> {
-  const sigs = strokes.map(signature).sort();
+  // In stacking order: bringing a stroke to the front changes what the page looks like, so it is a
+  // change worth a version (the strokes given are always in stacking order).
+  const sigs = strokes.map(signature);
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sigs.join('\n')));
   return [...new Uint8Array(d).slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }

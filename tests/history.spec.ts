@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { inflateRawSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
-import { attachBoard, drag, setup, stripY, type Geo } from './helpers';
+import { attachBoard, drag, PEN, send, setup, stripY, tp, type Geo } from './helpers';
 import { mockSupabase } from './mockSupabase';
 import { diff, restorePlan, toPrune, type SnapStroke, type VersionMeta } from '../src/history';
 
@@ -448,4 +448,156 @@ test('deleting a note’s history removes all its versions (named ones too) afte
   await expect(panel(page).getByRole('button', { name: 'Delete history' })).toHaveCount(0);
   expect(await theirs()).toBe(elsewhere);
   expect((await notes(page)).find((n) => n.id === other.id)!.strokes.length).toBe(1);
+});
+
+test('bringing a stroke to the front is a change history keeps; restoring puts the old order back', async ({ page }) => {
+  const { cdp } = await setup(page);
+  await page.locator('.mode-btn').click();
+  await page.getByRole('menuitemradio', { name: /^Free whiteboard/ }).click();
+  await page.waitForTimeout(150);
+  const b = (await page.locator('.canvas-area').boundingBox())!;
+  const first = (await notes(page))[0];
+  await drag(cdp, b.x + 200, b.y + 100, b.x + 200, b.y + 400); // drawn first: underneath
+  await drag(cdp, b.x + 100, b.y + 250, b.x + 300, b.y + 250);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  const order = () =>
+    page.evaluate((id) => {
+      const list = JSON.parse(localStorage.getItem('lb-local-strokes-' + id) ?? '[]') as { created_at: string; id: string; points: number[] }[];
+      return list.sort((p, q) => Date.parse(p.created_at) - Date.parse(q.created_at) || (p.id < q.id ? -1 : 1)).map((s) => (s.points[0] === s.points[3] ? 'down' : 'across'));
+    }, first.id);
+  expect(await order()).toEqual(['down', 'across']);
+  await newNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(1);
+  await openNote(page, first.title);
+
+  await page.waitForTimeout(300);
+  const c = (await page.locator('.canvas-area').boundingBox())!;
+  await page.keyboard.press('v');
+  await send(cdp, 'touchStart', [tp(c.x + 200, c.y + 150, PEN, 4)]); // the down stroke only
+  await send(cdp, 'touchEnd', []);
+  await page.locator('.select-bar').getByRole('button', { name: 'Bring to front' }).click();
+  await expect.poll(order).toEqual(['across', 'down']);
+  await page.keyboard.press('Escape');
+
+  // Only the order changed, and that is a new version.
+  await openNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(2);
+  await openNote(page, first.title);
+
+  await page.getByRole('button', { name: 'Version history' }).click();
+  const list = panel(page).getByRole('option');
+  await expect(list).toHaveCount(3);
+  await list.nth(2).click();
+  await panel(page).getByRole('button', { name: 'Restore this version' }).click();
+  await page.locator('dialog').getByRole('button', { name: 'Restore' }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await expect.poll(order).toEqual(['down', 'across']);
+});
+
+test('a note opened with changes left over saves no version when only the stored order differs', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  const first = (await notes(page))[0];
+  await draw(cdp, geo, 50);
+  await draw(cdp, geo, 300);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  await newNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(1);
+  await openNote(page, first.title);
+  await page.waitForTimeout(300);
+
+  // Storage can list strokes in another order than they stack in (an edited stroke moves to the
+  // end there); with a change left over from the last visit, the note is checked on opening.
+  await page.evaluate((id) => {
+    const k = 'lb-local-strokes-' + id;
+    localStorage.setItem(k, JSON.stringify((JSON.parse(localStorage.getItem(k)!) as unknown[]).reverse()));
+    const rk = Object.keys(localStorage).find((x) => x.startsWith('lb-history-'))!;
+    const st = JSON.parse(localStorage[rk]);
+    st.dirty[id] = new Date().toISOString();
+    localStorage.setItem(rk, JSON.stringify(st));
+  }, first.id);
+  await page.reload();
+  await page.locator('.canvas-area[data-note]:not([aria-busy])').waitFor();
+  await expect.poll(() => page.evaluate(() => {
+    const rk = Object.keys(localStorage).find((x) => x.startsWith('lb-history-'))!;
+    return Object.keys(JSON.parse(localStorage[rk]).dirty).length;
+  })).toBe(0);
+  expect((await localVersions(page)).filter((v) => v.note_id === first.id)).toHaveLength(1);
+});
+
+test('what is drawn next goes on top even when strokes are timed ahead of the clock (as after a big restore)', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  const first = (await notes(page))[0];
+  await draw(cdp, geo, 50);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(1);
+  const ahead = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  await page.evaluate(([id, at]) => {
+    const k = 'lb-local-strokes-' + id;
+    localStorage.setItem(k, JSON.stringify((JSON.parse(localStorage.getItem(k)!) as { created_at: string }[]).map((s) => ({ ...s, created_at: at }))));
+  }, [first.id, ahead]);
+  await page.reload();
+  await page.locator('.canvas-area[data-note]:not([aria-busy])').waitFor();
+  const { cdp: cdp2, geo: geo2 } = await attachBoard(page);
+  await draw(cdp2, geo2, 300, 1);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  const times = ((await notes(page))[0].strokes as unknown as { created_at: string }[]).map((s) => Date.parse(s.created_at)).sort((a, b) => a - b);
+  expect(times[0]).toBe(Date.parse(ahead));
+  expect(times[1]).toBeGreaterThan(Date.parse(ahead));
+});
+
+test('restoring an older version that lists its strokes out of stacking order keeps the layering its times give', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  const first = (await notes(page))[0];
+  await draw(cdp, geo, 50); // A, older
+  await draw(cdp, geo, 300); // B, newer
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  await newNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(1);
+
+  // Make the version list B before A, as versions saved before the list order was kept could.
+  await page.evaluate(async (noteId) => {
+    const pipe = async (bytes: Uint8Array, t: CompressionStream | DecompressionStream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer());
+    const db = await new Promise<IDBDatabase>((res, rej) => {
+      const r = indexedDB.open('lineboard-local-history', 1);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const all = await new Promise<{ note_id: string; data: Uint8Array }[]>((res) => {
+      const g = db.transaction('versions').objectStore('versions').getAll();
+      g.onsuccess = () => res(g.result);
+    });
+    const rec = all.find((r) => r.note_id === noteId)!;
+    const snap = JSON.parse(new TextDecoder().decode(await pipe(rec.data, new DecompressionStream('deflate-raw'))));
+    snap.strokes.reverse();
+    rec.data = await pipe(new TextEncoder().encode(JSON.stringify(snap)), new CompressionStream('deflate-raw'));
+    await new Promise<void>((res) => {
+      const tx = db.transaction('versions', 'readwrite');
+      tx.objectStore('versions').put(rec);
+      tx.oncomplete = () => res();
+    });
+    db.close();
+  }, first.id);
+
+  // Now only B is on the page (A was erased).
+  await page.evaluate((id) => {
+    const k = 'lb-local-strokes-' + id;
+    const list = JSON.parse(localStorage.getItem(k)!) as { points: number[] }[];
+    const left = Math.min(...list.map((s) => s.points[0]));
+    localStorage.setItem(k, JSON.stringify(list.filter((s) => s.points[0] !== left)));
+  }, first.id);
+  await openNote(page, first.title);
+  expect((await notes(page)).find((n) => n.id === first.id)!.strokes).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Version history' }).click();
+  await panel(page).getByRole('option').nth(1).click();
+  await panel(page).getByRole('button', { name: 'Restore this version' }).click();
+  await page.locator('dialog').getByRole('button', { name: 'Restore' }).click();
+  await expect(panel(page)).toHaveCount(0);
+  const order = () =>
+    page.evaluate((id) => {
+      const list = JSON.parse(localStorage.getItem('lb-local-strokes-' + id) ?? '[]') as { created_at: string; id: string; points: number[] }[];
+      return list.sort((p, q) => Date.parse(p.created_at) - Date.parse(q.created_at) || (p.id < q.id ? -1 : 1)).map((s) => s.points[0]);
+    }, first.id);
+  await expect.poll(async () => (await order()).length).toBe(2);
+  const ys = await order();
+  expect(ys[0]).toBeLessThan(ys[1]); // A (on the left) underneath B
 });

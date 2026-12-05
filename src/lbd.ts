@@ -4,6 +4,7 @@ import type { Store } from './store/store';
 import { cleanStyle, isPlain } from './textStyle';
 import type { Notebook, NoteMeta, Stroke } from './types';
 import { cutUnits, uuid } from './util';
+import { stacked, timedInOrder } from './stack';
 import { isZip, unzip, zip, zipNames, ZipError, type UnzipBudget, type ZipEntry } from './zip';
 
 /**
@@ -128,7 +129,8 @@ export async function buildLbd(
   for (const g of groups) {
     const book = { name: g.notebook.name, notes: [] as { file: string }[] };
     for (const n of g.notes) {
-      const out = await convert(pending(n.id, await store.loadStrokes(n.id)));
+      // In stacking order: the file's order is the order strokes are drawn in.
+      const out = await convert(stacked(pending(n.id, await store.loadStrokes(n.id))));
       const versions: LbdVersion[] = [];
       if (history) {
         for (const v of (await store.listVersions(n.id)).reverse()) {
@@ -396,8 +398,10 @@ export async function importDocument(
     }
     for (const n of group.notes) {
       const note = await store.createNote(n.title, target.id);
-      const now = new Date().toISOString();
-      const strokes: Stroke[] = (await convert(n.strokes)).map((s) => ({ ...s, id: uuid(), note_id: note.id, created_at: s.created_at ?? now }));
+      // The file's order is the stacking order: times that do not follow it (missing, as files made
+      // elsewhere may leave them, or equal) are replaced, or the new random ids would decide the order.
+      const listed = await convert(n.strokes);
+      const strokes: Stroke[] = timedInOrder(listed, Date.now() - listed.length, true).map((s) => ({ ...s, id: uuid(), note_id: note.id }));
       for (let i = 0; i < strokes.length; i += 500) await store.upsertStrokes(strokes.slice(i, i + 500));
       if (history)
         for (const v of n.history ?? [])
