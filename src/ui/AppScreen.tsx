@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties } from 'react';
 import { SettingsDialog } from './Settings';
 import { createPortal } from 'react-dom';
 import { useStore } from 'zustand';
@@ -129,6 +129,25 @@ function ModeMenu({ app }: { app: App }) {
   );
 }
 
+/** Eraser: rub out part of a line, or whole lines. The icon picks the tool; the arrow chooses which. */
+function EraserMenu({ app }: { app: App }) {
+  useView(app, 'tools');
+  return (
+    <Dropdown<'part' | 'stroke'>
+      name="Eraser"
+      className="eraser-btn"
+      value={app.eraserMode}
+      reselect
+      split={{ className: 'eraser-tool', onMain: () => app.setTool('eraser'), title: (t) => withShortcut(t, 'E'), active: app.toolState().tool === 'eraser' }}
+      onSelect={(m) => app.setEraserMode(m)}
+      options={[
+        { value: 'part', label: 'Partial', icon: icons.eraser, hint: 'E', description: 'Rubs out only what it passes over; the rest of the line stays.' },
+        { value: 'stroke', label: 'Whole strokes', icon: icons.eraseStroke, hint: 'E', description: 'Removes every line it touches, whole.' },
+      ]}
+    />
+  );
+}
+
 /** Select: a free-hand loop or a dragged rectangle. The icon picks the tool; the arrow chooses which. */
 function SelectMenu({ app }: { app: App }) {
   useView(app, 'tools');
@@ -176,7 +195,6 @@ function TitleInput({ app }: { app: App }) {
 const TOOLS = [
   ['pen', icons.pen, 'Pen', 'P'],
   ['highlighter', icons.highlighter, 'Highlighter', 'H'],
-  ['eraser', icons.eraser, 'Eraser', 'E'],
   ['text', icons.text, 'Text', 'T'],
 ] as const;
 
@@ -188,7 +206,10 @@ function Tools({ app }: { app: App }) {
   return (
     <div className="group">
       {TOOLS.map(([t, icon, label, key]) => (
-        <IconButton key={t} icon={icon} title={withShortcut(label, key)} label={label} className={'tool' + (tool === t ? ' active' : '')} onClick={() => app.setTool(t)} />
+        <Fragment key={t}>
+          <IconButton icon={icon} title={withShortcut(label, key)} label={label} className={'tool' + (tool === t ? ' active' : '')} onClick={() => app.setTool(t)} />
+          {t === 'highlighter' && <EraserMenu app={app} />}
+        </Fragment>
       ))}
       <SelectMenu app={app} />
       {/* Shapes: the icon draws the last shape picked; the arrow opens the palette. */}

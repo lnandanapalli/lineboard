@@ -3,6 +3,7 @@ import { cutUnits, uuid } from './util';
 import { stackOrder, strokeTime } from './stack';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
+import { cutPoints } from './erase';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
 import { createTextBar, type TextFormatPatch } from './textBar';
 import { darkInk } from './theme';
@@ -83,7 +84,10 @@ interface ActiveInput {
   kind: 'draw' | 'erase' | 'shape' | 'lasso' | 'move' | 'scale';
   start: number;
   points: number[];
+  /** Eraser: strokes taken away (as they were before this gesture). */
   erased: Cached[];
+  /** Partial eraser: the pieces left of lines cut in this gesture (by id; a piece may be cut again). */
+  pieces?: Map<string, Cached>;
   /** The latest raw (unsmoothed) input point, so the stroke can end exactly where the pen lifted. */
   raw: [number, number, number] | null;
   /** Shape tool: where the drag started, where it is now, and whether Shift is held. */
@@ -1408,6 +1412,13 @@ export class Board {
     pts.push(Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(p * 100) / 100);
     if (a.kind === 'erase') {
       this.eraserCursor = { x, y };
+      // Along the way from the last point too, so a quick stroke of the eraser leaves no bits between.
+      if (n >= 3) {
+        const px = pts[n - 3],
+          py = pts[n - 2];
+        const steps = Math.floor(Math.hypot(x - px, y - py) / (ERASER_RADIUS / 2));
+        for (let k = 1; k < steps; k++) this.eraseAt(px + ((x - px) * k) / steps, py + ((y - py) * k) / steps, a);
+      }
       this.eraseAt(x, y, a);
       // The eraser's path is not kept: only the last few points matter.
       if (pts.length > 30) pts.splice(0, pts.length - 30);
@@ -1433,13 +1444,34 @@ export class Board {
       if (this.strokeHit(c, x, y, r)) hit.push(c);
     }
     if (!hit.length) return;
-    const ids = new Set(hit.map((h) => h.s.id));
+    const partial = this.settings.eraserMode !== 'stroke';
+    const pieces: Cached[] = [];
+    const gone: Cached[] = [];
+    for (const c of hit) {
+      // Partial: a line keeps what is outside the eraser (its edge where the ink's edge meets it).
+      // Text boxes go whole.
+      const cut = partial && c.s.tool !== 'text' ? cutPoints(c.s.points, x, y, r + c.s.width / 2) : [];
+      if (cut === null) continue; // its bounds were near, its ink was not
+      gone.push(c);
+      for (const pts of cut) pieces.push(this.measure({ ...c.s, id: uuid(), points: pts }));
+    }
+    if (!gone.length) return;
+    const ids = new Set(gone.map((h) => h.s.id));
     this.strokes = this.strokes.filter((c) => !ids.has(c.s.id));
-    for (const h of hit) {
+    for (const h of gone) {
       this.byId.delete(h.s.id);
       this.selection.delete(h);
+      // A piece made earlier in this gesture is not saved yet: it just goes. Anything else was there before.
+      if (a.pieces?.has(h.s.id)) a.pieces.delete(h.s.id);
+      else a.erased.push(h);
     }
-    a.erased.push(...hit);
+    if (pieces.length) {
+      a.pieces ??= new Map();
+      for (const c of pieces) {
+        this.place(c);
+        a.pieces.set(c.s.id, c);
+      }
+    }
     this.invalidate('ink');
   }
 
@@ -2252,8 +2284,11 @@ export class Board {
     const a = this.active;
     if (!a) return;
     this.active = null;
-    if (a.kind === 'erase' && a.erased.length) {
-      // Palm or cancel during erase: put the strokes back.
+    if (a.kind === 'erase' && (a.erased.length || a.pieces?.size)) {
+      // Palm or cancel during erase: put the strokes back as they were.
+      const made = new Set(a.pieces?.keys());
+      this.strokes = this.strokes.filter((c) => !made.has(c.s.id));
+      for (const id of made) this.byId.delete(id);
       for (const c of a.erased) this.place(c);
       this.invalidate('ink');
     }
@@ -2289,7 +2324,10 @@ export class Board {
     }
     if (a.kind === 'erase') {
       if (this.tool === 'eraser' && a.pointerType !== 'mouse') this.eraserCursor = null;
-      if (a.erased.length) this.cb.onStrokesRemoved(a.erased.map((c) => c.s));
+      // One undo step for the gesture: what it took away, and the pieces it left of cut lines.
+      const left = [...(a.pieces?.values() ?? [])].map((c) => c.s);
+      if (left.length) this.cb.onStrokesReplaced(a.erased.map((c) => c.s), left);
+      else if (a.erased.length) this.cb.onStrokesRemoved(a.erased.map((c) => c.s));
       this.invalidate('live');
       return;
     }

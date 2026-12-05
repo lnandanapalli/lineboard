@@ -62,7 +62,7 @@ test('switching tools finishes the text box, and the eraser removes it', async (
   await page.keyboard.press('t');
   await tap(cdp, geo.areaX + 120, stripY(geo, 0));
   await page.keyboard.type('Note');
-  await page.getByRole('button', { name: 'Eraser', exact: true }).click();
+  await page.getByRole('button', { name: /^Eraser: / }).click();
   await expect.poll(() => texts(page)).toEqual(['Note']);
   const y = stripY(geo, 0);
   await send(cdp, 'touchStart', [tp(geo.areaX + 125, y, PEN, 1)]);

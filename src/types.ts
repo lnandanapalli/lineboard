@@ -105,6 +105,8 @@ export interface Settings {
   shapeWidth: number;
   /** How the Select tool picks: a free-hand loop or a dragged rectangle. */
   selectMode: 'lasso' | 'rect';
+  /** The eraser rubs out only the part of a line it passes over, or whole lines it touches. */
+  eraserMode: 'part' | 'stroke';
   /** Font size for new text boxes (page units). */
   textSize: number;
   /** Font, emphasis and alignment for new text boxes (the last ones used). */
@@ -136,6 +138,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shapeDash: 'solid',
   shapeWidth: 3.5,
   selectMode: 'lasso',
+  eraserMode: 'part',
   textSize: 28,
   textStyle: {},
   splitRatio: 0.5,
@@ -158,6 +161,7 @@ export function withDefaults(stored: Partial<Settings> & { freeMode?: boolean } 
   if (!LINE_STYLES.includes(out.shapeDash)) out.shapeDash = 'solid';
   if (!(out.shapeWidth >= 1 && out.shapeWidth <= 20)) out.shapeWidth = DEFAULT_SETTINGS.shapeWidth;
   if (out.selectMode !== 'rect') out.selectMode = 'lasso';
+  if (out.eraserMode !== 'stroke') out.eraserMode = 'part';
   // Every number within what its control offers (a stored value may be old, edited or damaged).
   const within = (v: unknown, min: number, max: number, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback);
   const D = DEFAULT_SETTINGS;

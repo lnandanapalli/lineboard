@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { PALM, PEN, drag, expectStrokes, send, setup, stripY, tapMargin, tp } from './helpers';
+import { PALM, PEN, drag, eraserMode, expectStrokes, send, setup, stripY, tapMargin, tp } from './helpers';
 import { readFileSync } from 'node:fs';
 
 /**
@@ -87,7 +87,7 @@ test('undo, redo and eraser', async ({ page }) => {
   await expectStrokes(page, 1);
   await page.getByRole('button', { name: /^Redo/ }).click();
   await expectStrokes(page, 2);
-  await page.getByRole('button', { name: 'Eraser' }).click();
+  await eraserMode(page, 'Whole strokes');
   await drag(cdp, geo.areaX + 200, y - 30, geo.areaX + 200, y + 30);
   await expectStrokes(page, 1);
 });

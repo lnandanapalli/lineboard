@@ -84,3 +84,9 @@ export async function pickCustomColour(page: Page, hex: string) {
   await page.getByLabel('Hex colour').fill(hex);
   await page.locator('.color-hex').getByRole('button', { name: 'Use' }).click();
 }
+
+/** Choose how the eraser works (the Eraser menu); it picks the Eraser too. */
+export async function eraserMode(page: Page, mode: 'Partial' | 'Whole strokes') {
+  await page.getByRole('button', { name: 'Eraser options' }).click();
+  await page.getByRole('menuitemradio', { name: new RegExp('^' + mode) }).click();
+}
