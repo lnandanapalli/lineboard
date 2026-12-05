@@ -846,6 +846,16 @@ export class App {
     this.bump('tools');
   }
 
+  get eraserMode() {
+    return this.settings.eraserMode;
+  }
+  /** Partial or whole-stroke erasing (the Eraser menu); picks the Eraser too. */
+  setEraserMode(m: 'part' | 'stroke') {
+    this.settings.eraserMode = m;
+    this.settingsChanged();
+    this.setTool('eraser');
+  }
+
   get selectMode() {
     return this.settings.selectMode;
   }

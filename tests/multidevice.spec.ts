@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page, type Route } from '@playwright/test';
 import { TEST_STORAGE } from './storageState';
-import { attachBoard, drag, PEN, send, stripY, tapMargin, tp } from './helpers';
+import { attachBoard, drag, eraserMode, PEN, send, stripY, tapMargin, tp } from './helpers';
 import { mockSupabase, type MockDb } from './mockSupabase';
 
 /** The same account on two devices at once: each sees what the other changed, and nothing is lost. */
@@ -55,7 +55,7 @@ test('the open note shows ink drawn on another device: on coming back to it, and
   await expect.poll(() => inkAt(B.page, B.geo.areaX + 300, stripY(B.geo, 0))).toBe(true);
 
   // Erased on A while B just stays open: B catches up within its regular check.
-  await A.page.keyboard.press('e');
+  await eraserMode(A.page, 'Whole strokes');
   await drag(A.cdp, A.geo.areaX + 280, stripY(A.geo, 0) - 20, A.geo.areaX + 320, stripY(A.geo, 0) + 20);
   await expect.poll(() => A.db.strokes.length).toBe(1);
   await expect.poll(() => inkAt(B.page, B.geo.areaX + 300, stripY(B.geo, 0)), { timeout: 25_000 }).toBe(false);
@@ -106,7 +106,7 @@ test('ink drawn offline for a note deleted for good on another device goes into 
   for (const x of [50, 200, 350]) await drag(B.cdp, B.geo.areaX + x, stripY(B.geo, 0), B.geo.areaX + x + 100, stripY(B.geo, 0));
   // And one more, erased again: it must not come back.
   await drag(B.cdp, B.geo.areaX + 500, stripY(B.geo, 0), B.geo.areaX + 600, stripY(B.geo, 0));
-  await B.page.keyboard.press('e');
+  await eraserMode(B.page, 'Whole strokes');
   await drag(B.cdp, B.geo.areaX + 550, stripY(B.geo, 0) - 20, B.geo.areaX + 550, stripY(B.geo, 0) + 20);
   await B.page.waitForTimeout(500);
   // Meanwhile the note is deleted for good elsewhere.

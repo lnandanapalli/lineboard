@@ -3,6 +3,8 @@ import { cutUnits, uuid } from './util';
 import { stackOrder, strokeTime } from './stack';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
+import { cutStroke, dashPattern, dashSides } from './erase';
+import { byPressure, lineLength, MAX_STROKE_POINTS, pressureFactor } from './ink';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
 import { createTextBar, type TextFormatPatch } from './textBar';
 import { darkInk } from './theme';
@@ -22,7 +24,6 @@ const REMOVED_INK = '#dc2626';
 const ADDED_GLOW = 'rgba(34, 197, 94, 0.35)';
 
 /** Points in one stroke, at most (x, y, pressure each): 60,000 numbers, as the database and files accept. */
-export const MAX_STROKE_POINTS = 20_000;
 
 /** Logical page width. All stroke coordinates live in this space. */
 export const PAGE_W = 1000;
@@ -83,7 +84,10 @@ interface ActiveInput {
   kind: 'draw' | 'erase' | 'shape' | 'lasso' | 'move' | 'scale';
   start: number;
   points: number[];
+  /** Eraser: strokes taken away (as they were before this gesture). */
   erased: Cached[];
+  /** Partial eraser: the pieces left of lines cut in this gesture (by id; a piece may be cut again). */
+  pieces?: Map<string, Cached>;
   /** The latest raw (unsmoothed) input point, so the stroke can end exactly where the pen lifted. */
   raw: [number, number, number] | null;
   /** Shape tool: where the drag started, where it is now, and whether Shift is held. */
@@ -372,9 +376,6 @@ function contactSize(e: PointerEvent): number {
   return Math.max(e.width || 0, e.height || 0);
 }
 
-function pressureFactor(p: number): number {
-  return 0.4 + p * 1.2; // p=0.5 -> 1.0
-}
 
 export class Board {
   readonly el: HTMLElement;
@@ -799,18 +800,13 @@ export class Board {
       minY = Infinity,
       maxX = -Infinity,
       maxY = -Infinity;
-    let pmin = Infinity,
-      pmax = -Infinity;
     for (let i = 0; i < p.length; i += 3) {
       const x = p[i],
-        y = p[i + 1],
-        pr = p[i + 2];
+        y = p[i + 1];
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
-      if (pr < pmin) pmin = pr;
-      if (pr > pmax) pmax = pr;
     }
     const pad = s.width * pressureFactor(1) * 0.5 + 1;
     return {
@@ -819,7 +815,7 @@ export class Board {
       minY: minY - pad,
       maxX: maxX + pad,
       maxY: maxY + pad,
-      variable: s.tool === 'pen' && pmax - pmin > 0.05,
+      variable: byPressure(s.tool, p),
       path: null,
     };
   }
@@ -1408,6 +1404,13 @@ export class Board {
     pts.push(Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(p * 100) / 100);
     if (a.kind === 'erase') {
       this.eraserCursor = { x, y };
+      // Along the way from the last point too, so a quick stroke of the eraser leaves no bits between.
+      if (n >= 3) {
+        const px = pts[n - 3],
+          py = pts[n - 2];
+        const steps = Math.floor(Math.hypot(x - px, y - py) / (ERASER_RADIUS / 2));
+        for (let k = 1; k < steps; k++) this.eraseAt(px + ((x - px) * k) / steps, py + ((y - py) * k) / steps, a);
+      }
       this.eraseAt(x, y, a);
       // The eraser's path is not kept: only the last few points matter.
       if (pts.length > 30) pts.splice(0, pts.length - 30);
@@ -1433,13 +1436,34 @@ export class Board {
       if (this.strokeHit(c, x, y, r)) hit.push(c);
     }
     if (!hit.length) return;
-    const ids = new Set(hit.map((h) => h.s.id));
+    const partial = this.settings.eraserMode !== 'stroke';
+    const pieces: Cached[] = [];
+    const gone: Cached[] = [];
+    for (const c of hit) {
+      // Partial: a line keeps what is outside the eraser (its edge where the ink's edge meets it).
+      // Text boxes go whole.
+      const cut = partial && c.s.tool !== 'text' ? cutStroke(c.s, x, y, r + c.s.width / 2, uuid) : [];
+      if (cut === null) continue; // its bounds were near, its ink was not
+      gone.push(c);
+      for (const st of cut) pieces.push(this.measure(st));
+    }
+    if (!gone.length) return;
+    const ids = new Set(gone.map((h) => h.s.id));
     this.strokes = this.strokes.filter((c) => !ids.has(c.s.id));
-    for (const h of hit) {
+    for (const h of gone) {
       this.byId.delete(h.s.id);
       this.selection.delete(h);
+      // A piece made earlier in this gesture is not saved yet: it just goes. Anything else was there before.
+      if (a.pieces?.has(h.s.id)) a.pieces.delete(h.s.id);
+      else a.erased.push(h);
     }
-    a.erased.push(...hit);
+    if (pieces.length) {
+      a.pieces ??= new Map();
+      for (const c of pieces) {
+        this.place(c);
+        a.pieces.set(c.s.id, c);
+      }
+    }
     this.invalidate('ink');
   }
 
@@ -2252,8 +2276,11 @@ export class Board {
     const a = this.active;
     if (!a) return;
     this.active = null;
-    if (a.kind === 'erase' && a.erased.length) {
-      // Palm or cancel during erase: put the strokes back.
+    if (a.kind === 'erase' && (a.erased.length || a.pieces?.size)) {
+      // Palm or cancel during erase: put the strokes back as they were.
+      const made = new Set(a.pieces?.keys());
+      this.strokes = this.strokes.filter((c) => !made.has(c.s.id));
+      for (const id of made) this.byId.delete(id);
       for (const c of a.erased) this.place(c);
       this.invalidate('ink');
     }
@@ -2289,7 +2316,10 @@ export class Board {
     }
     if (a.kind === 'erase') {
       if (this.tool === 'eraser' && a.pointerType !== 'mouse') this.eraserCursor = null;
-      if (a.erased.length) this.cb.onStrokesRemoved(a.erased.map((c) => c.s));
+      // One undo step for the gesture: what it took away, and the pieces it left of cut lines.
+      const left = [...(a.pieces?.values() ?? [])].map((c) => c.s);
+      if (left.length) this.cb.onStrokesReplaced(a.erased.map((c) => c.s), left);
+      else if (a.erased.length) this.cb.onStrokesRemoved(a.erased.map((c) => c.s));
       this.invalidate('live');
       return;
     }
@@ -2602,8 +2632,7 @@ export class Board {
       // Each side starts a fresh pattern, so corners are drawn; short pieces (arrowheads, the
       // sides of a tiny shape) stay solid rather than breaking up.
       ctx.lineWidth = s.width;
-      const pattern = s.dash === 'dotted' ? [0, s.width * 1.8 + 2] : [s.width * 2.5 + 4, s.width * 2 + 3];
-      const solidBelow = Math.max(30, pattern[0] * 2 + pattern[1]); // arrowheads are at most 28 long
+      const { pattern, solidBelow } = dashPattern(s.dash, s.width); // arrowheads are at most 28 long
       for (const pc of (c.pieces ??= dashPieces(s.points))) {
         ctx.setLineDash(pc.len < solidBelow ? [] : pattern);
         ctx.stroke(pc.path);
@@ -2641,13 +2670,7 @@ export class Board {
         width: isHL ? this.settings.highlighterWidth : this.settings.penWidth,
         points: a.points,
       };
-      let pmin = 1,
-        pmax = 0;
-      for (let i = 2; i < tmp.points.length; i += 3) {
-        pmin = Math.min(pmin, tmp.points[i]);
-        pmax = Math.max(pmax, tmp.points[i]);
-      }
-      this.drawStroke(ctx, { s: tmp, minX: 0, minY: 0, maxX: 0, maxY: 0, variable: !isHL && pmax - pmin > 0.05, path: null });
+      this.drawStroke(ctx, { s: tmp, minX: 0, minY: 0, maxX: 0, maxY: 0, variable: byPressure(tmp.tool, tmp.points), path: null });
     }
     if (a?.rect) {
       const { x0, y0, x1, y1 } = a.rect;
@@ -2865,21 +2888,7 @@ function drawSkeleton(ctx: CanvasRenderingContext2D, x: number, y: number, w: nu
 
 /** Split a stroke at its corners (a repeated point, see shapes.ts) into separately dashed pieces. */
 function dashPieces(p: number[]): { path: Path2D; len: number }[] {
-  const out: { path: Path2D; len: number }[] = [];
-  let start = 0;
-  const n = p.length / 3;
-  for (let i = 1; i <= n; i++) {
-    const corner = i === n || (p[i * 3] === p[(i - 1) * 3] && p[i * 3 + 1] === p[(i - 1) * 3 + 1]);
-    if (!corner) continue;
-    const piece = p.slice(start * 3, i * 3);
-    if (piece.length >= 6) {
-      let len = 0;
-      for (let k = 3; k < piece.length; k += 3) len += Math.hypot(piece[k] - piece[k - 3], piece[k + 1] - piece[k - 2]);
-      out.push({ path: buildPath(piece), len });
-    }
-    start = i;
-  }
-  return out;
+  return dashSides(p).map((side) => ({ path: buildPath(side), len: lineLength(side) }));
 }
 
 function buildPath(p: number[]): Path2D {
