@@ -65,6 +65,25 @@ test('the open note shows ink drawn on another device: on coming back to it, and
   expect(await inkAt(B.page, B.geo.areaX + 100, stripY(B.geo, 0))).toBe(true);
 });
 
+test('a change from another device that could not be shown at first is shown at a later check', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const B = await device(browser);
+  await drag(B.cdp, B.geo.areaX + 50, stripY(B.geo, 0), B.geo.areaX + 150, stripY(B.geo, 0));
+  await expect.poll(() => B.db.strokes.length).toBe(1);
+  await B.page.waitForTimeout(25_000); // B's own save has been seen by a regular check
+  // B cannot load ink for a while (its stamp check still works), and the note changes elsewhere once.
+  const fail = (r: Route) => (r.request().method() === 'GET' ? r.abort('internetdisconnected') : r.fallback());
+  await B.page.route('**/rest/v1/strokes**', fail);
+  const mine = B.db.strokes[0];
+  const pts = (mine.points as number[]).map((v, i) => (i % 3 === 0 ? v + 200 : v));
+  B.db.strokes.push({ ...mine, id: crypto.randomUUID(), points: pts });
+  B.db.notes = B.db.notes.map((n) => (n.id === mine.note_id ? { ...n, updated_at: new Date().toISOString() } : n));
+  await B.page.waitForTimeout(22_000); // one regular check, whose load failed
+  expect(await inkAt(B.page, B.geo.areaX + 300, stripY(B.geo, 0))).toBe(false);
+  await B.page.unroute('**/rest/v1/strokes**', fail);
+  await expect.poll(() => inkAt(B.page, B.geo.areaX + 300, stripY(B.geo, 0)), { timeout: 25_000 }).toBe(true);
+});
+
 test('a note moved to the trash on another device: this one says so', async ({ browser }) => {
   test.setTimeout(60_000);
   const A = await device(browser);
@@ -83,7 +102,8 @@ test('ink drawn offline for a note deleted for good on another device goes into 
   // B loses its connection and draws.
   const offline = (r: Route) => r.abort('internetdisconnected');
   await B.page.route('**/rest/v1/**', offline);
-  await drag(B.cdp, B.geo.areaX + 50, stripY(B.geo, 0), B.geo.areaX + 150, stripY(B.geo, 0));
+  // Three strokes: three saves, each refused on its own once B is back.
+  for (const x of [50, 200, 350]) await drag(B.cdp, B.geo.areaX + x, stripY(B.geo, 0), B.geo.areaX + x + 100, stripY(B.geo, 0));
   await B.page.waitForTimeout(500);
   // Meanwhile the note is deleted for good elsewhere.
   A.db.notes = A.db.notes.filter((n) => n.id !== noteId);
@@ -91,9 +111,12 @@ test('ink drawn offline for a note deleted for good on another device goes into 
   // B is back online.
   await B.page.unroute('**/rest/v1/**', offline);
   await B.page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect.poll(() => A.db.strokes.length, { timeout: 15_000 }).toBe(1);
+  await expect.poll(() => A.db.strokes.length, { timeout: 15_000 }).toBe(3);
+  // All of it in one new note, not a note each.
+  expect(A.db.notes.filter((n) => /^Recovered from “/.test(n.title as string))).toHaveLength(1);
   const rescued = A.db.notes.find((n) => n.id === A.db.strokes[0].note_id)!;
   expect(rescued.title).toMatch(/^Recovered from “/);
+  expect(new Set(A.db.strokes.map((st) => st.note_id))).toEqual(new Set([rescued.id]));
   await expect(B.page.locator('#toast')).toContainText('That ink is in a new note');
 });
 

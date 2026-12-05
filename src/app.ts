@@ -499,14 +499,18 @@ export class App {
     }
     if (this.current?.id !== n.id) return;
     const seen = this.noteStampSeen?.id === n.id ? this.noteStampSeen.stamp : undefined;
-    this.noteStampSeen = { id: n.id, stamp };
-    if (seen !== undefined && seen !== stamp) await this.resync();
+    // The stamp moves on only once the change is on screen (refreshOpenNote): one that could not be
+    // shown yet (a version being looked at, a failed load) is tried again at the next check.
+    if (seen === undefined) this.noteStampSeen = { id: n.id, stamp };
+    else if (seen !== stamp) await this.resync();
   }
 
   /**
    * Ink that could not be saved because its note was deleted for good on another device: notes that
    * are still there get theirs sent again; for each one that is gone, a new note takes its ink.
    */
+  /** For each note deleted elsewhere whose ink is being recovered: the note that takes it. */
+  private recovered = new Map<string, Promise<NoteMeta>>();
   private async recoverInk(strokes: Stroke[]) {
     const said: string[] = [];
     const byNote = new Map<string, Stroke[]>();
@@ -522,19 +526,31 @@ export class App {
         this.queue.upsert(list);
         continue;
       }
-      const old = [...this.notes, ...this.trashedNotes].find((n) => n.id === id);
-      const title = `Recovered from “${clip(old?.title || 'Untitled', MAX_NOTE_TITLE - 20)}”`;
+      // The same note's ink can fail in several saves (one per stroke drawn), each reported on its
+      // own: they all go into one new note, made by the first.
+      let made = this.recovered.get(id);
+      const first = !made;
+      if (!made) {
+        const old = [...this.notes, ...this.trashedNotes].find((n) => n.id === id);
+        const title = `Recovered from “${clip(old?.title || 'Untitled', MAX_NOTE_TITLE - 20)}”`;
+        made = (async () => {
+          await this.loadLibrary(true);
+          const book = this.notebooks.find((b) => b.id === this.currentBook?.id && !b.archived_at) ?? this.activeBooks()[0];
+          if (!book) throw new Error('There is no notebook to put it in.');
+          const n = await this.store.createNote(title, book.id);
+          this.notes.push(n);
+          this.renderNoteList();
+          return n;
+        })();
+        this.recovered.set(id, made);
+      }
       try {
-        await this.loadLibrary(true);
-        const book = this.notebooks.find((b) => b.id === this.currentBook?.id && !b.archived_at) ?? this.activeBooks()[0];
-        if (!book) throw new Error('There is no notebook to put it in.');
-        const n = await this.store.createNote(title, book.id);
-        this.notes.push(n);
+        const n = await made;
         this.queue.upsert(list.map((st) => ({ ...st, note_id: n.id })));
-        this.renderNoteList();
-        said.push(`A note was deleted on another device while this one still had ink to save for it. That ink is in a new note, ${title}.`);
+        if (first) said.push(`A note was deleted on another device while this one still had ink to save for it. That ink is in a new note, ${n.title}.`);
       } catch (err) {
-        toast(`Ink for a note deleted on another device could not be kept: ${(err as Error).message}`, 'error');
+        if (this.recovered.get(id) === made) this.recovered.delete(id); // try again with the next save that fails
+        if (first) toast(`Ink for a note deleted on another device could not be kept: ${(err as Error).message}`, 'error');
       }
     }
     await this.resync();
@@ -555,14 +571,17 @@ export class App {
     if (!n || this.loadedNote !== n.id || this.queue.state !== 'saved') return;
     const before = this.changes;
     let loaded: Stroke[];
+    let stamp: string | null | undefined;
     try {
+      // The stamp before the ink: a change made between the two is seen again at the next check.
+      stamp = this.store.noteStamp ? await this.store.noteStamp(n.id) : undefined;
       loaded = await this.store.loadStrokes(n.id);
     } catch {
       return; // offline: keep what is on screen
     }
     if (this.current?.id !== n.id || this.loadedNote !== n.id || this.changes !== before || this.queue.state !== 'saved') return;
     if (!this.board.refreshStrokes(n.id, this.queue.overlay(n.id, loaded))) return;
-    if (this.store.noteStamp) this.noteStampSeen = { id: n.id, stamp: await this.store.noteStamp(n.id).catch(() => null) };
+    if (stamp !== undefined) this.noteStampSeen = { id: n.id, stamp };
   }
 
   /**
