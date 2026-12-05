@@ -55,6 +55,11 @@ export interface Store {
   /** Renames it; GoneError if it no longer exists. */
   renameNote(id: string, title: string): Promise<void>;
   deleteNote(id: string): Promise<void>;
+  /**
+   * A cheap check for changes made elsewhere: a value that changes whenever the note does (its ink,
+   * title, notebook, trash), or null when it is gone.
+   */
+  noteStamp?(noteId: string): Promise<string | null>;
   loadStrokes(noteId: string): Promise<Stroke[]>;
   upsertStrokes(strokes: Stroke[]): Promise<void>;
   deleteStrokes(ids: string[]): Promise<void>;

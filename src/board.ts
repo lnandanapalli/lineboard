@@ -522,6 +522,31 @@ export class Board {
 
   // ----------------------------- public API -----------------------------
 
+  /**
+   * The open note changed elsewhere (another device or tab): show its strokes as they are now, keeping
+   * the place on the page, the selection (of strokes still there) and a text box being typed. False,
+   * changing nothing, while a stroke, drag or history preview is under way: try again later.
+   */
+  refreshStrokes(noteId: string, strokes: Stroke[]): boolean {
+    if (noteId !== this.noteId || this.active || this.preview) return false;
+    const fresh = strokes.filter(drawable).sort(stackOrder);
+    const key = (x: Stroke) => JSON.stringify(x);
+    if (fresh.length === this.strokes.length && fresh.every((x, i) => x.id === this.strokes[i].s.id && key(x) === key(this.strokes[i].s))) return true;
+    const old = new Map(this.strokes.map((c) => [c.s.id, c]));
+    const selected = new Set([...this.selection].map((c) => c.s.id));
+    this.strokes = [];
+    this.byId.clear();
+    for (const x of fresh) {
+      const c = old.get(x.id);
+      if (c && key(c.s) === key(x)) this.place(c); // unchanged: no need to measure it again
+      else this.cache(x);
+    }
+    this.selection = new Set([...selected].map((id) => this.byId.get(id)).filter((c): c is Cached => !!c));
+    if (this.editor?.original) this.editor.original = this.byId.get(this.editor.original.s.id) ?? null;
+    this.invalidate('bg', 'ink', 'live', 'margin');
+    return true;
+  }
+
   setStrokes(noteId: string, strokes: Stroke[]) {
     // The same note reloading (its saved strokes arriving after it opened) keeps a text box being
     // typed; a different note finishes it first.

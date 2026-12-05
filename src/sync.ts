@@ -36,7 +36,7 @@ export class SyncQueue {
   state: SyncState = 'saved';
   onState: (s: SyncState) => void = () => {};
   /** A change the server will never accept (e.g. a fair-use limit) was dropped: tell the user why. */
-  onDropped: (message: string, error: StoreError) => void = () => {};
+  onDropped: (message: string, error: StoreError, op: Op) => void = () => {};
   /** The browser's storage is full: waiting changes are kept in memory only, so closing the page would lose them. */
   onStorageFull: () => void = () => {};
   /** A save failed and will be tried again; `first` is true for the first failure in a row. */
@@ -234,7 +234,7 @@ export class SyncQueue {
           if (now && JSON.stringify(now.op) !== JSON.stringify(e.op)) continue;
           console.error('Dropping unsavable change:', err.message);
           if (this.forget(e)) {
-            this.onDropped(err.message, err);
+            this.onDropped(err.message, err, e.op);
             continue;
           }
         }

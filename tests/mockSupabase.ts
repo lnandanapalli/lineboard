@@ -492,6 +492,9 @@ export async function mockSupabase(page: Page, shared?: MockDb, opts: { captcha?
         return route.fulfill({ status: 201, headers: cors });
       }
       if (method === 'DELETE') {
+        // touch_note trigger
+        const touched = new Set(db.strokes.filter(match).map((s) => s.note_id));
+        db.notes = db.notes.map((n) => (touched.has(n.id) ? { ...n, updated_at: now() } : n));
         db.strokes = db.strokes.filter((s) => !match(s));
         return route.fulfill({ status: 204, headers: cors });
       }
