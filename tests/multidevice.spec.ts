@@ -104,6 +104,10 @@ test('ink drawn offline for a note deleted for good on another device goes into 
   await B.page.route('**/rest/v1/**', offline);
   // Three strokes: three saves, each refused on its own once B is back.
   for (const x of [50, 200, 350]) await drag(B.cdp, B.geo.areaX + x, stripY(B.geo, 0), B.geo.areaX + x + 100, stripY(B.geo, 0));
+  // And one more, erased again: it must not come back.
+  await drag(B.cdp, B.geo.areaX + 500, stripY(B.geo, 0), B.geo.areaX + 600, stripY(B.geo, 0));
+  await B.page.keyboard.press('e');
+  await drag(B.cdp, B.geo.areaX + 550, stripY(B.geo, 0) - 20, B.geo.areaX + 550, stripY(B.geo, 0) + 20);
   await B.page.waitForTimeout(500);
   // Meanwhile the note is deleted for good elsewhere.
   A.db.notes = A.db.notes.filter((n) => n.id !== noteId);
@@ -112,6 +116,8 @@ test('ink drawn offline for a note deleted for good on another device goes into 
   await B.page.unroute('**/rest/v1/**', offline);
   await B.page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect.poll(() => A.db.strokes.length, { timeout: 15_000 }).toBe(3);
+  await B.page.waitForTimeout(1000);
+  expect(A.db.strokes).toHaveLength(3);
   // All of it in one new note, not a note each.
   expect(A.db.notes.filter((n) => /^Recovered from “/.test(n.title as string))).toHaveLength(1);
   const rescued = A.db.notes.find((n) => n.id === A.db.strokes[0].note_id)!;
@@ -134,6 +140,26 @@ test('settings changed on two devices keep both changes', async ({ browser }) =>
   // And B takes the other device's change when it catches up.
   await comeBack(B.page);
   await expect(B.page.locator('.board')).toHaveClass(/margin-right/);
+});
+
+test('a setting changed while the first save of the settings is on its way is kept', async ({ browser }) => {
+  const A = await device(browser);
+  await A.page.waitForTimeout(1500);
+  // Saves of the settings take a while.
+  await A.page.route('**/rest/v1/user_settings**', async (r) => {
+    if (r.request().method() !== 'GET') await new Promise((res) => setTimeout(res, 1500));
+    await r.fallback();
+  });
+  await A.page.getByRole('button', { name: 'Color #2563eb' }).click();
+  // Late in that save (it starts 0.8 s after the click and takes 1.5 s), so the next one starts after it.
+  await A.page.waitForTimeout(1900);
+  await A.page.getByRole('button', { name: 'Color #dc2626' }).click();
+  await A.page.keyboard.press('f');
+  await A.page.waitForTimeout(5000);
+  const saved = A.db.settings!.settings as Record<string, unknown>;
+  expect(saved.penColor).toBe('#dc2626');
+  expect(saved.mode).toBe('free');
+  await expect(A.page.getByRole('button', { name: 'Color #dc2626' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('the same text box edited on two devices keeps both edits', async ({ browser }) => {

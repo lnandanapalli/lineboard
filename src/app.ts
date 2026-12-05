@@ -3,8 +3,8 @@ import { Board, PAGE_W } from './board';
 import { SettingsPanel } from './ui/Settings';
 import type { AccountSecurity } from './account';
 import { icons } from './icons';
-import { GoneError, type Store } from './store/store';
-import { SyncQueue, type SyncState } from './sync';
+import { GoneError, type Store, type StoreError } from './store/store';
+import { SyncQueue, type Op, type SyncState } from './sync';
 import { prepareImage } from './images';
 import { withDefaults, type AppUser, type BoardMode, type Flags, type Notebook, type NoteMeta, type Settings, type Stroke, type Tool, DEFAULT_NOTEBOOK_NAME, TRASH_DAYS } from './types';
 import { actionMenu, closeOpenMenu, popover } from './ui/overlays';
@@ -174,6 +174,8 @@ export class App {
           if (JSON.stringify(this.settings[k]) !== JSON.stringify(base[k])) merged[k] = this.settings[k];
         next = merged as unknown as Settings;
       }
+      // A copy: what is saved, even if the settings change while it is on its way.
+      next = structuredClone(next);
       await this.store.saveSettings(next);
       this.settingsBase = structuredClone(next);
       // Changed again meanwhile: that change is saved next (on top of this), so keep showing it.
@@ -223,10 +225,12 @@ export class App {
     this.queue.onDropped = (m, e, op) => {
       // Ink for a note deleted elsewhere (for good) has nowhere to go: it goes into a new note instead
       // of being lost.
-      if (e instanceof GoneError && op.kind === 'upsert') void this.recoverInk(op.strokes);
+      if (e instanceof GoneError && op.kind === 'upsert') toast(`Ink for a note deleted on another device could not be kept: ${m}`, 'error');
       else if (e instanceof GoneError) void this.resync(); // removing ink from a note that is gone: nothing to do
       else toast('Not saved: ' + m, 'error');
     };
+    // Ink for a note deleted elsewhere (for good) has nowhere to go: it goes into a new note instead.
+    this.queue.rescue = (op, e) => this.rescueInk(op, e);
     // On this device, a save fails only when its storage is full: say so (once per run of failures).
     this.queue.onRetry = (e, first) => {
       if (first && this.store.mode === 'local' && e instanceof Error) toast(e.message, 'error');
@@ -506,30 +510,19 @@ export class App {
   }
 
   /**
-   * Ink that could not be saved because its note was deleted for good on another device: notes that
-   * are still there get theirs sent again; for each one that is gone, a new note takes its ink.
+   * A save the store refused for good (see SyncQueue.rescue). Ink for a note deleted for good on
+   * another device goes into a new note instead of being lost: one new note per deleted note, however
+   * many saves its ink was in. The queue sends it in the failed save's place, so an erase or undo
+   * made after it still comes after it. Throws to try again later when it cannot tell (offline).
    */
-  /** For each note deleted elsewhere whose ink is being recovered: the note that takes it. */
-  private recovered = new Map<string, Promise<NoteMeta>>();
-  private async recoverInk(strokes: Stroke[]) {
-    const said: string[] = [];
-    const byNote = new Map<string, Stroke[]>();
-    for (const st of strokes) byNote.set(st.note_id, [...(byNote.get(st.note_id) ?? []), st]);
-    for (const [id, list] of byNote) {
-      let stamp: string | null | undefined;
-      try {
-        stamp = this.store.noteStamp ? await this.store.noteStamp(id) : null;
-      } catch {
-        stamp = undefined; // cannot tell (offline): send it again, it is checked once more then
-      }
-      if (stamp !== null) {
-        this.queue.upsert(list);
-        continue;
-      }
-      // The same note's ink can fail in several saves (one per stroke drawn), each reported on its
-      // own: they all go into one new note, made by the first.
+  private async rescueInk(op: Op, e: StoreError): Promise<Op | null> {
+    if (!(e instanceof GoneError) || op.kind !== 'upsert') return null;
+    const to = new Map<string, string>();
+    for (const id of new Set(op.strokes.map((st) => st.note_id))) {
+      // Throws when offline: tried again later.
+      const stamp = this.store.noteStamp ? await this.store.noteStamp(id) : null;
+      if (stamp !== null) continue;
       let made = this.recovered.get(id);
-      const first = !made;
       if (!made) {
         const old = [...this.notes, ...this.trashedNotes].find((n) => n.id === id);
         const title = `Recovered from “${clip(old?.title || 'Untitled', MAX_NOTE_TITLE - 20)}”`;
@@ -540,23 +533,25 @@ export class App {
           const n = await this.store.createNote(title, book.id);
           this.notes.push(n);
           this.renderNoteList();
+          // After catching up, which may say the note was deleted: this is what matters.
+          void this.resync().then(() =>
+            toast(`A note was deleted on another device while this one still had ink to save for it. That ink is in a new note, ${title}.`),
+          );
           return n;
         })();
         this.recovered.set(id, made);
+        made.catch(() => {
+          if (this.recovered.get(id) === made) this.recovered.delete(id); // try again with the next save
+        });
       }
-      try {
-        const n = await made;
-        this.queue.upsert(list.map((st) => ({ ...st, note_id: n.id })));
-        if (first) said.push(`A note was deleted on another device while this one still had ink to save for it. That ink is in a new note, ${n.title}.`);
-      } catch (err) {
-        if (this.recovered.get(id) === made) this.recovered.delete(id); // try again with the next save that fails
-        if (first) toast(`Ink for a note deleted on another device could not be kept: ${(err as Error).message}`, 'error');
-      }
+      to.set(id, (await made).id);
     }
-    await this.resync();
-    // After catching up, which may say the note was deleted: this is what matters.
-    if (said.length) toast(said.join(' '));
+    // Every note is still there: a passing failure, tried again later.
+    if (!to.size) throw new Error('The note is still there; trying again.');
+    return { kind: 'upsert', strokes: op.strokes.map((st) => (to.has(st.note_id) ? { ...st, note_id: to.get(st.note_id)! } : st)) };
   }
+  /** For each note deleted elsewhere whose ink is being recovered: the note that takes it. */
+  private recovered = new Map<string, Promise<NoteMeta>>();
 
   /** Bumped by every change made here, so a reload that overlapped one is not shown (it would undo it). */
   private changes = 0;
