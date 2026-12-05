@@ -1,5 +1,5 @@
 import type { Stroke } from './types';
-import { byPressure, lineLength, pressureFactor } from './ink';
+import { byPressure, flatten, lineLength, MAX_STROKE_POINTS, pressureFactor } from './ink';
 
 /**
  * The partial eraser: cut the part of a line that lies under the eraser, keeping the rest as pieces.
@@ -105,11 +105,13 @@ export function cutDashed(pts: number[], dash: 'dashed' | 'dotted', width: numbe
   const out = { dashed: [] as number[][], solid: [] as number[][] };
   let run: number[] | null = null;
   let touched = false;
-  for (const side of sides) {
+  for (const drawn of sides) {
+    // Each side is drawn as a curve through its points: cut that.
+    const side = flatten(drawn);
     const cut = cutPoints(side, cx, cy, r);
     if (cut === null) {
       // Untouched: joined to the untouched sides around it (its first point repeats the last: a corner).
-      run = run ? run.concat(side) : side.slice();
+      run = run ? run.concat(drawn) : drawn.slice();
       continue;
     }
     touched = true;
@@ -173,12 +175,13 @@ export function cutStroke(s: Stroke, x: number, y: number, r: number, newId: () 
   if (dash) {
     const cut = cutDashed(s.points, dash, s.width, x, y, r);
     if (!cut) return null;
-    return [...cut.dashed.map((points) => ({ ...s, id: newId(), points })), ...cut.solid.map((points) => ({ ...plain, id: newId(), points }))];
+    return [...cut.dashed.map((points) => ({ ...s, id: newId(), points })), ...cut.solid.flatMap(limit).map((points) => ({ ...plain, id: newId(), points }))];
   }
-  const cut = cutPoints(s.points, x, y, r);
-  if (!cut) return null;
+  // Drawn by pressure: straight segments between its points. Otherwise as smooth curves: cut those.
   const varied = byPressure(s.tool, s.points);
-  return cut.map((points) => {
+  const cut = cutPoints(varied ? s.points : flatten(s.points), x, y, r);
+  if (!cut) return null;
+  return cut.flatMap(limit).map((points) => {
     const st: Stroke = { ...s, id: newId(), points };
     // Drawn by pressure, and a piece too even to be: its width is the width its pressure gave it.
     if (varied && !byPressure(s.tool, points)) {
@@ -188,4 +191,13 @@ export function cutStroke(s: Stroke, x: number, y: number, r: number, newId: () 
     }
     return st;
   });
+}
+
+/** A line of more points than a stroke may have, as strokes that join up (each starts where the last ended). */
+function limit(p: number[]): number[][] {
+  const max = MAX_STROKE_POINTS * 3;
+  if (p.length <= max) return [p];
+  const out: number[][] = [];
+  for (let i = 0; i < p.length - 3; i += max - 3) out.push(p.slice(i, i + max));
+  return out;
 }

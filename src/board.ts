@@ -4,7 +4,7 @@ import { stackOrder, strokeTime } from './stack';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
 import { cutStroke, dashPattern, dashSides } from './erase';
-import { byPressure, lineLength, pressureFactor } from './ink';
+import { byPressure, lineLength, MAX_STROKE_POINTS, pressureFactor } from './ink';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
 import { createTextBar, type TextFormatPatch } from './textBar';
 import { darkInk } from './theme';
@@ -24,7 +24,6 @@ const REMOVED_INK = '#dc2626';
 const ADDED_GLOW = 'rgba(34, 197, 94, 0.35)';
 
 /** Points in one stroke, at most (x, y, pressure each): 60,000 numbers, as the database and files accept. */
-export const MAX_STROKE_POINTS = 20_000;
 
 /** Logical page width. All stroke coordinates live in this space. */
 export const PAGE_W = 1000;

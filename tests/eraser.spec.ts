@@ -163,3 +163,30 @@ test('a dashed line cut by the eraser keeps exactly the dashes outside it; other
   // Not touched: nothing changes.
   expect(cutStroke(s, 50, 50, 5, id)).toBeNull();
 });
+
+test('a smooth line is cut as it is drawn: what is left follows the same curve; a corner it rounds off is not erased', async () => {
+  const { cutStroke } = await import('../src/erase');
+  const { flatten } = await import('../src/ink');
+  let n = 0;
+  const id = () => 'p' + n++;
+  const pts = [0, 0, 0.5, 100, 0, 0.5, 200, 100, 0.5];
+  const s = { id: 's', note_id: 'n', tool: 'pen' as const, color: '#000', width: 2, points: pts };
+  const drawn = flatten(pts);
+  const off = (x: number, y: number) => {
+    let best = Infinity;
+    for (let i = 3; i < drawn.length; i += 3) {
+      const [x1, y1, x2, y2] = [drawn[i - 3], drawn[i - 2], drawn[i], drawn[i + 1]];
+      const vx = x2 - x1, vy = y2 - y1;
+      const t = Math.max(0, Math.min(1, ((x - x1) * vx + (y - y1) * vy) / (vx * vx + vy * vy || 1)));
+      best = Math.min(best, Math.hypot(x1 + t * vx - x, y1 + t * vy - y));
+    }
+    return best;
+  };
+  // Rub out the start: every point left is on the curve as it was drawn, and it still ends where it did.
+  const [piece] = cutStroke(s, 0, 0, 14, id)!;
+  for (let i = 0; i < piece.points.length; i += 3) expect(off(piece.points[i], piece.points[i + 1])).toBeLessThan(0.15);
+  expect(Math.hypot(piece.points[0], piece.points[1])).toBeCloseTo(14, 0);
+  expect(piece.points.slice(-3)).toEqual([200, 100, 0.5]);
+  // The curve rounds off the corner at (100, 0): rubbing at the corner itself, outside the curve, cuts nothing.
+  expect(cutStroke(s, 100, -2, 3, id)).toBeNull();
+});
