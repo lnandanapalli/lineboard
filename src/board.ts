@@ -543,7 +543,9 @@ export class Board {
       else this.cache(x);
     }
     this.selection = new Set([...selected].map((id) => this.byId.get(id)).filter((c): c is Cached => !!c));
-    if (this.editor?.original) this.editor.original = this.byId.get(this.editor.original.s.id) ?? null;
+    // A text box being edited keeps the copy its editing started from, so closing it unchanged saves
+    // nothing (another device's change to it stays). Deleted elsewhere: what is typed becomes a new box.
+    if (this.editor?.original && !this.byId.has(this.editor.original.s.id)) this.editor.original = null;
     this.invalidate('bg', 'ink', 'live', 'margin');
     return true;
   }
@@ -1813,7 +1815,8 @@ export class Board {
     const samePlace = old && sameWrap && Math.abs(old.s.points[0] - ed.x) < 0.05 && Math.abs(old.s.points[1] - ed.y) < 0.05;
     if (old && samePlace && text === old.s.text && ed.size === old.s.width && ed.color === old.s.color && same(style, old.s.font ?? {})) return;
     if (old) {
-      this.strokes = this.strokes.filter((c) => c !== old);
+      // By id: the box on the board may be a newer copy of it (changed on another device meanwhile).
+      this.strokes = this.strokes.filter((c) => c.s.id !== old.s.id);
       this.byId.delete(old.s.id);
     }
     if (!text) {
@@ -2488,7 +2491,7 @@ export class Board {
     for (const pass of [true, false])
       for (const c of this.strokes) {
         if ((c.s.tool === 'image') !== pass) continue;
-        if (c.maxY < y0 || c.minY > y1 || c === hidden || (dragging && this.selection.has(c))) continue;
+        if (c.maxY < y0 || c.minY > y1 || c.s.id === hidden?.s.id || (dragging && this.selection.has(c))) continue;
         this.drawStroke(ctx, c);
       }
   }

@@ -183,3 +183,53 @@ test('the same text box edited on two devices keeps both edits', async ({ browse
   }
   await expect.poll(() => A.db.strokes.map((s) => s.text).sort()).toEqual(['Hello from A', 'Hello from B']);
 });
+
+test('a text box left open, unchanged, while another device moves it: closing it keeps the move', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  await A.page.keyboard.press('t');
+  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 100, stripY(A.geo, 0), PEN, 3)]);
+  await send(A.cdp, 'touchEnd', []);
+  await A.page.keyboard.type('Hello');
+  await A.page.keyboard.press('Escape');
+  await expect.poll(() => A.db.strokes.length).toBe(1);
+  const B = await device(browser, A.db);
+  await tapMargin(B.cdp, B.geo, 0);
+  await B.page.keyboard.press('t');
+  await send(B.cdp, 'touchStart', [tp(B.geo.areaX + 110, stripY(B.geo, 0) - 4, PEN, 3)]);
+  await send(B.cdp, 'touchEnd', []);
+  await expect(B.page.locator('textarea.text-editor')).toHaveValue('Hello');
+  await B.page.waitForTimeout(500);
+  // Moved on another device while B's editor is open.
+  const box = A.db.strokes[0];
+  const moved = (box.points as number[]).map((v, i) => (i % 3 === 0 && v ? v + 300 : v));
+  A.db.strokes = [{ ...box, points: moved }];
+  A.db.notes = A.db.notes.map((n) => (n.id === box.note_id ? { ...n, updated_at: new Date().toISOString() } : n));
+  await B.page.waitForTimeout(22_000); // B's regular check has seen it
+  await B.page.keyboard.press('Escape');
+  await B.page.waitForTimeout(1500);
+  expect(A.db.strokes).toHaveLength(1);
+  expect(A.db.strokes[0].points).toEqual(moved);
+});
+
+test('a setting taken from another device in a save stays, when another one changes during that save', async ({ browser }) => {
+  const A = await device(browser);
+  await A.page.getByRole('button', { name: 'Color #2563eb' }).click();
+  await expect.poll(() => !!A.db.settings).toBe(true);
+  await A.page.waitForTimeout(500);
+  await A.page.route('**/rest/v1/user_settings**', async (r) => {
+    if (r.request().method() !== 'GET') await new Promise((res) => setTimeout(res, 1500));
+    await r.fallback();
+  });
+  // Elsewhere the margin moves to the right; A then picks red, and changes mode while that save is on its way.
+  A.db.settings!.settings = { ...(A.db.settings!.settings as Record<string, unknown>), marginSide: 'right' };
+  await A.page.getByRole('button', { name: 'Color #dc2626' }).click();
+  await A.page.waitForTimeout(1900);
+  await A.page.keyboard.press('f');
+  await A.page.waitForTimeout(5000);
+  const saved = A.db.settings!.settings as Record<string, unknown>;
+  expect(saved.penColor).toBe('#dc2626');
+  expect(saved.mode).toBe('free');
+  expect(saved.marginSide).toBe('right');
+  await expect(A.page.locator('.board')).toHaveClass(/margin-right/);
+});

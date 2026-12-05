@@ -165,7 +165,7 @@ export class App {
   private async saveSettings() {
     try {
       const base = this.settingsBase;
-      const mine = JSON.stringify(this.settings);
+      const mine = structuredClone(this.settings);
       let next = this.settings;
       if (base) {
         const remote = withDefaults((await this.store.loadSettings().catch(() => null)) ?? base);
@@ -178,8 +178,11 @@ export class App {
       next = structuredClone(next);
       await this.store.saveSettings(next);
       this.settingsBase = structuredClone(next);
-      // Changed again meanwhile: that change is saved next (on top of this), so keep showing it.
-      if (JSON.stringify(this.settings) === mine) this.takeSettings(structuredClone(next));
+      // Show what was saved, with any change made here meanwhile on top (that one is saved next).
+      const shown = structuredClone(next) as unknown as Record<string, unknown>;
+      for (const k of Object.keys(this.settings) as (keyof Settings)[])
+        if (JSON.stringify(this.settings[k]) !== JSON.stringify(mine[k])) shown[k] = this.settings[k];
+      this.takeSettings(shown as unknown as Settings);
     } catch (e) {
       console.warn('Settings not saved', e);
     }
