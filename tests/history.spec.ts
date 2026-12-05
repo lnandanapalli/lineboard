@@ -543,3 +543,61 @@ test('what is drawn next goes on top even when strokes are timed ahead of the cl
   expect(times[0]).toBe(Date.parse(ahead));
   expect(times[1]).toBeGreaterThan(Date.parse(ahead));
 });
+
+test('restoring an older version that lists its strokes out of stacking order keeps the layering its times give', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  const first = (await notes(page))[0];
+  await draw(cdp, geo, 50); // A, older
+  await draw(cdp, geo, 300); // B, newer
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  await newNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(1);
+
+  // Make the version list B before A, as versions saved before the list order was kept could.
+  await page.evaluate(async (noteId) => {
+    const pipe = async (bytes: Uint8Array, t: CompressionStream | DecompressionStream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer());
+    const db = await new Promise<IDBDatabase>((res, rej) => {
+      const r = indexedDB.open('lineboard-local-history', 1);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const all = await new Promise<{ note_id: string; data: Uint8Array }[]>((res) => {
+      const g = db.transaction('versions').objectStore('versions').getAll();
+      g.onsuccess = () => res(g.result);
+    });
+    const rec = all.find((r) => r.note_id === noteId)!;
+    const snap = JSON.parse(new TextDecoder().decode(await pipe(rec.data, new DecompressionStream('deflate-raw'))));
+    snap.strokes.reverse();
+    rec.data = await pipe(new TextEncoder().encode(JSON.stringify(snap)), new CompressionStream('deflate-raw'));
+    await new Promise<void>((res) => {
+      const tx = db.transaction('versions', 'readwrite');
+      tx.objectStore('versions').put(rec);
+      tx.oncomplete = () => res();
+    });
+    db.close();
+  }, first.id);
+
+  // Now only B is on the page (A was erased).
+  await page.evaluate((id) => {
+    const k = 'lb-local-strokes-' + id;
+    const list = JSON.parse(localStorage.getItem(k)!) as { points: number[] }[];
+    const left = Math.min(...list.map((s) => s.points[0]));
+    localStorage.setItem(k, JSON.stringify(list.filter((s) => s.points[0] !== left)));
+  }, first.id);
+  await openNote(page, first.title);
+  expect((await notes(page)).find((n) => n.id === first.id)!.strokes).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Version history' }).click();
+  await panel(page).getByRole('option').nth(1).click();
+  await panel(page).getByRole('button', { name: 'Restore this version' }).click();
+  await page.locator('dialog').getByRole('button', { name: 'Restore' }).click();
+  await expect(panel(page)).toHaveCount(0);
+  const order = () =>
+    page.evaluate((id) => {
+      const list = JSON.parse(localStorage.getItem('lb-local-strokes-' + id) ?? '[]') as { created_at: string; id: string; points: number[] }[];
+      return list.sort((p, q) => Date.parse(p.created_at) - Date.parse(q.created_at) || (p.id < q.id ? -1 : 1)).map((s) => s.points[0]);
+    }, first.id);
+  await expect.poll(async () => (await order()).length).toBe(2);
+  const ys = await order();
+  expect(ys[0]).toBeLessThan(ys[1]); // A (on the left) underneath B
+});

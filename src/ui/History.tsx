@@ -2,7 +2,7 @@ import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import type { Board } from '../board';
 import { diff, fromSnap, restorePlan, signature, toSnap, type SnapStroke, type VersionMeta } from '../history';
-import { strokeTime, timedInOrder } from '../stack';
+import { inStackOrder, strokeTime, timedInOrder } from '../stack';
 import { icons } from '../icons';
 import type { Store } from '../store/store';
 import type { NoteMeta, Stroke } from '../types';
@@ -168,7 +168,9 @@ export class HistoryPanel {
   private snap(v: VersionMeta): Promise<SnapStroke[]> {
     let p = this.snaps.get(v.id);
     if (!p) {
-      p = this.host.store.loadVersion(v);
+      // In stacking order: older versions may list strokes in storage order (see inStackOrder), and
+      // the restore plan, the comparisons and copies all go by position.
+      p = this.host.store.loadVersion(v).then(inStackOrder);
       p.catch(() => this.snaps.delete(v.id));
       this.snaps.set(v.id, p);
     }

@@ -19,20 +19,30 @@ export function stackOrder(a: Pick<Stroke, 'created_at' | 'id'>, b: Pick<Stroke,
 export const stacked = <T extends Pick<Stroke, 'created_at' | 'id'>>(strokes: T[]): T[] => [...strokes].sort(stackOrder);
 
 /**
- * Strokes made again from a list (an imported file, a version restored or copied), in stacking order,
- * each with a time after the one before it. When every stroke has a time, the times give the order
- * (files and versions made before the list order was kept may list strokes in storage order, where an
- * edited stroke moved to the end); equal times keep their list order. Without times for all (files
- * made elsewhere), the list's order is the stacking order. With `keepGood`, times that already
- * increase are kept; otherwise all get times one millisecond apart from `start`.
+ * A saved list (an imported file, a version) in stacking order. When every stroke has a time, the
+ * times give the order: files and versions made before the list order was kept may list strokes in
+ * storage order, where an edited stroke moved to the end. Equal times keep their list order. Without
+ * times for all (files made elsewhere), the list's order is the stacking order.
+ */
+export function inStackOrder<T extends { created_at?: string }>(strokes: T[]): T[] {
+  const times = strokes.map((s) => Date.parse(s.created_at ?? ''));
+  if (!times.every(Number.isFinite)) return strokes;
+  return strokes
+    .map((s, i) => ({ s, t: times[i], i }))
+    .sort((a, b) => a.t - b.t || a.i - b.i)
+    .map((o) => o.s);
+}
+
+/**
+ * Strokes made again from a list (an imported file, a version restored or copied): put in stacking
+ * order (see inStackOrder), each with a time after the one before it. With `keepGood`, times that
+ * already increase are kept; otherwise all get times one millisecond apart from `start`.
  */
 export function timedInOrder<T extends { created_at?: string }>(strokes: T[], start: number, keepGood = false): (T & { created_at: string })[] {
-  const times = strokes.map((s) => Date.parse(s.created_at ?? ''));
-  const ordered = times.every(Number.isFinite)
-    ? strokes.map((s, i) => ({ s, t: times[i], i })).sort((a, b) => a.t - b.t || a.i - b.i)
-    : strokes.map((s, i) => ({ s, t: NaN, i }));
-  if (keepGood && ordered.every((o, k) => Number.isFinite(o.t) && (k === 0 || o.t > ordered[k - 1].t))) {
-    return ordered.map((o) => o.s) as (T & { created_at: string })[];
+  const ordered = inStackOrder(strokes);
+  const t = (s: T) => Date.parse(s.created_at ?? '');
+  if (keepGood && ordered.every((s, k) => Number.isFinite(t(s)) && (k === 0 || t(s) > t(ordered[k - 1])))) {
+    return ordered as (T & { created_at: string })[];
   }
-  return ordered.map((o, k) => ({ ...o.s, created_at: new Date(start + k).toISOString() }));
+  return ordered.map((s, k) => ({ ...s, created_at: new Date(start + k).toISOString() }));
 }
