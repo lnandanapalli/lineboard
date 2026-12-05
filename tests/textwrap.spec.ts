@@ -206,3 +206,29 @@ test('with the Select tool, one text box resizes from any edge or corner (its te
   await page.getByRole('button', { name: /^Undo/ }).click();
   await expect.poll(async () => { const s = await sel(); return s.points[4] - s.points[1]; }).toBeLessThan(1);
 });
+
+test('typing a long text box grows it, and the page grows with it: the view follows the caret, the margin stays in line', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  await page.keyboard.press('t');
+  await tap(cdp, geo.areaX + 200, stripY(geo, 0));
+  const editor = page.locator('textarea.text-editor');
+  const area = (await page.locator('.canvas-area').boundingBox())!;
+  const first = (await editor.boundingBox())!;
+  for (let i = 1; i <= 70; i++) {
+    await page.keyboard.type('line ' + i);
+    await page.keyboard.press('Enter');
+  }
+  const e = (await editor.boundingBox())!;
+  expect(e.height).toBeGreaterThan(first.height * 30); // it grew a line at a time
+  // The caret's line is on screen, and the board scrolled as the app scrolls (not the browser on its own).
+  expect(e.y + e.height).toBeLessThanOrEqual(area.y + area.height + 2);
+  expect(await page.locator('.canvas-area').evaluate((el) => [el.scrollTop, el.scrollLeft])).toEqual([0, 0]);
+  // The page reaches past the box: it can be scrolled further down.
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(async () => (await editor.boundingBox())!.y + (await editor.boundingBox())!.height).toBeLessThan(area.y + area.height - 200);
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Escape');
+  const [s] = await textBoxes(page);
+  expect(s.text!.split('\n').length).toBeGreaterThanOrEqual(70);
+});

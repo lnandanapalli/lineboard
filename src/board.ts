@@ -453,6 +453,8 @@ export class Board {
     height: number | null;
     original: Cached | null;
   } | null = null;
+  /** Where the text box being typed ends (page units; 0 with none), so the page reaches past it. */
+  private editorBottom = 0;
   /** Text formatting controls, shown while typing or when only text boxes are selected. */
   private textBar: ReturnType<typeof createTextBar> | null = null;
 
@@ -492,6 +494,16 @@ export class Board {
 
     this.applyMarginSide();
     this.bindInput();
+    // The browser scrolls the board itself to keep the caret of a text box in view as it grows. The
+    // page is drawn by the app, so that scroll becomes the app's own (the page, its margin and the
+    // box move together) and the board itself stays put.
+    this.area.addEventListener('scroll', () => {
+      const dx = this.area.scrollLeft, dy = this.area.scrollTop;
+      if (!dx && !dy) return;
+      this.area.scrollTop = 0;
+      this.area.scrollLeft = 0;
+      this.setScroll(this.scrollY + dy / this.scale, this.scrollX + dx / this.scale);
+    });
     // Text measured while its font was still loading is measured again once it arrives.
     document.fonts?.addEventListener?.('loadingdone', this.onFonts);
     this.resizer.observe(this.area);
@@ -792,7 +804,9 @@ export class Board {
   private pageHeight(): number {
     const H = this.settings.stripHeight;
     const maxUnlocked = this.unlocked.size ? Math.max(...this.unlocked) : 0;
-    return Math.max(this.contentBottom() + H * 8, (maxUnlocked + 6) * H, this.viewH / this.scale + H);
+    // A text box being typed counts too: the page grows as it does.
+    const bottom = Math.max(this.contentBottom(), this.editorBottom);
+    return Math.max(bottom + H * 8, (maxUnlocked + 6) * H, this.viewH / this.scale + H);
   }
 
   private setScroll(y: number, x = this.scrollX) {
@@ -1532,6 +1546,7 @@ export class Board {
     const st = ed.style;
     const b = layoutText(ed.el.value || ' ', ed.size, st, ed.x, ed.wrap);
     const boxH = Math.max(b.h, ed.height ?? 0);
+    this.editorBottom = ed.y + boxH;
     // The text itself is exactly as wide as on the page, so alignment matches. Around it: a margin
     // on both sides, because italic and handwritten letters lean past their measured width (and the
     // box clips whatever is outside it), plus room to type into on the side the text grows towards.
@@ -1737,6 +1752,7 @@ export class Board {
     const ed = this.editor;
     if (!ed) return;
     this.editor = null;
+    this.editorBottom = 0;
     ed.el.remove();
     ed.frame.remove();
     this.hideTextBar();
