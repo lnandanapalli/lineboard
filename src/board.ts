@@ -3,7 +3,8 @@ import { cutUnits, uuid } from './util';
 import { stackOrder, strokeTime } from './stack';
 import { appRect, clientToApp, deltaToApp } from './orientation';
 import { shapeStrokes } from './shapes';
-import { cutPoints } from './erase';
+import { cutStroke, dashPattern, dashSides } from './erase';
+import { byPressure, lineLength, pressureFactor } from './ink';
 import { cleanStyle, fontCss, isPlain, type TextStyle } from './textStyle';
 import { createTextBar, type TextFormatPatch } from './textBar';
 import { darkInk } from './theme';
@@ -376,9 +377,6 @@ function contactSize(e: PointerEvent): number {
   return Math.max(e.width || 0, e.height || 0);
 }
 
-function pressureFactor(p: number): number {
-  return 0.4 + p * 1.2; // p=0.5 -> 1.0
-}
 
 export class Board {
   readonly el: HTMLElement;
@@ -803,18 +801,13 @@ export class Board {
       minY = Infinity,
       maxX = -Infinity,
       maxY = -Infinity;
-    let pmin = Infinity,
-      pmax = -Infinity;
     for (let i = 0; i < p.length; i += 3) {
       const x = p[i],
-        y = p[i + 1],
-        pr = p[i + 2];
+        y = p[i + 1];
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
-      if (pr < pmin) pmin = pr;
-      if (pr > pmax) pmax = pr;
     }
     const pad = s.width * pressureFactor(1) * 0.5 + 1;
     return {
@@ -823,7 +816,7 @@ export class Board {
       minY: minY - pad,
       maxX: maxX + pad,
       maxY: maxY + pad,
-      variable: s.tool === 'pen' && pmax - pmin > 0.05,
+      variable: byPressure(s.tool, p),
       path: null,
     };
   }
@@ -1450,10 +1443,10 @@ export class Board {
     for (const c of hit) {
       // Partial: a line keeps what is outside the eraser (its edge where the ink's edge meets it).
       // Text boxes go whole.
-      const cut = partial && c.s.tool !== 'text' ? cutPoints(c.s.points, x, y, r + c.s.width / 2) : [];
+      const cut = partial && c.s.tool !== 'text' ? cutStroke(c.s, x, y, r + c.s.width / 2, uuid) : [];
       if (cut === null) continue; // its bounds were near, its ink was not
       gone.push(c);
-      for (const pts of cut) pieces.push(this.measure({ ...c.s, id: uuid(), points: pts }));
+      for (const st of cut) pieces.push(this.measure(st));
     }
     if (!gone.length) return;
     const ids = new Set(gone.map((h) => h.s.id));
@@ -2640,8 +2633,7 @@ export class Board {
       // Each side starts a fresh pattern, so corners are drawn; short pieces (arrowheads, the
       // sides of a tiny shape) stay solid rather than breaking up.
       ctx.lineWidth = s.width;
-      const pattern = s.dash === 'dotted' ? [0, s.width * 1.8 + 2] : [s.width * 2.5 + 4, s.width * 2 + 3];
-      const solidBelow = Math.max(30, pattern[0] * 2 + pattern[1]); // arrowheads are at most 28 long
+      const { pattern, solidBelow } = dashPattern(s.dash, s.width); // arrowheads are at most 28 long
       for (const pc of (c.pieces ??= dashPieces(s.points))) {
         ctx.setLineDash(pc.len < solidBelow ? [] : pattern);
         ctx.stroke(pc.path);
@@ -2679,13 +2671,7 @@ export class Board {
         width: isHL ? this.settings.highlighterWidth : this.settings.penWidth,
         points: a.points,
       };
-      let pmin = 1,
-        pmax = 0;
-      for (let i = 2; i < tmp.points.length; i += 3) {
-        pmin = Math.min(pmin, tmp.points[i]);
-        pmax = Math.max(pmax, tmp.points[i]);
-      }
-      this.drawStroke(ctx, { s: tmp, minX: 0, minY: 0, maxX: 0, maxY: 0, variable: !isHL && pmax - pmin > 0.05, path: null });
+      this.drawStroke(ctx, { s: tmp, minX: 0, minY: 0, maxX: 0, maxY: 0, variable: byPressure(tmp.tool, tmp.points), path: null });
     }
     if (a?.rect) {
       const { x0, y0, x1, y1 } = a.rect;
@@ -2903,21 +2889,7 @@ function drawSkeleton(ctx: CanvasRenderingContext2D, x: number, y: number, w: nu
 
 /** Split a stroke at its corners (a repeated point, see shapes.ts) into separately dashed pieces. */
 function dashPieces(p: number[]): { path: Path2D; len: number }[] {
-  const out: { path: Path2D; len: number }[] = [];
-  let start = 0;
-  const n = p.length / 3;
-  for (let i = 1; i <= n; i++) {
-    const corner = i === n || (p[i * 3] === p[(i - 1) * 3] && p[i * 3 + 1] === p[(i - 1) * 3 + 1]);
-    if (!corner) continue;
-    const piece = p.slice(start * 3, i * 3);
-    if (piece.length >= 6) {
-      let len = 0;
-      for (let k = 3; k < piece.length; k += 3) len += Math.hypot(piece[k] - piece[k - 3], piece[k + 1] - piece[k - 2]);
-      out.push({ path: buildPath(piece), len });
-    }
-    start = i;
-  }
-  return out;
+  return dashSides(p).map((side) => ({ path: buildPath(side), len: lineLength(side) }));
 }
 
 function buildPath(p: number[]): Path2D {

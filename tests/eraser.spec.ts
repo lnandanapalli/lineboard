@@ -115,3 +115,51 @@ test('cutting a line by a circle: exact ends, untouched lines, dots, and lines s
   // All under it: nothing left.
   expect(cutPoints([0, 0, 0.5, 4, 0, 0.5], 2, 0, 10)).toEqual([]);
 });
+
+test('a piece of a pressure-drawn line keeps the width its pressure gave it', async () => {
+  const { cutStroke } = await import('../src/erase');
+  const { pressureFactor } = await import('../src/ink');
+  let n = 0;
+  const id = () => 'p' + n++;
+  const s = { id: 's', note_id: 'n', tool: 'pen' as const, color: '#000', width: 4, points: [0, 0, 0.1, 100, 0, 0.1, 110, 0, 1] };
+  // The heavy end goes; the light part left is drawn at its light width, as it was.
+  const [piece] = cutStroke(s, 110, 0, 10.5, id)!;
+  expect(piece.points).toEqual([0, 0, 0.1, 99.5, 0, 0.1]);
+  expect(piece.width).toBeCloseTo(4 * pressureFactor(0.1), 2);
+  // A piece that still varies is still drawn by pressure: its width stays.
+  expect(cutStroke(s, 110, 0, 5, id)![0].width).toBe(4);
+  // An even line keeps its width.
+  const even = { ...s, points: [0, 0, 0.5, 100, 0, 0.5] };
+  expect(cutStroke(even, 50, 0, 5, id)!.map((p) => p.width)).toEqual([4, 4]);
+});
+
+test('a dashed line cut by the eraser keeps exactly the dashes outside it; other sides stay dashed', async () => {
+  const { cutStroke, dashPattern } = await import('../src/erase');
+  let n = 0;
+  const id = () => 'p' + n++;
+  const width = 2;
+  const { pattern } = dashPattern('dashed', width); // [9, 7]: from 0, every 16
+  expect(pattern).toEqual([9, 7]);
+  // A box: top side 0..100, then right, bottom, left sides (a repeated point marks each corner).
+  const box = [0, 0, 0.5, 100, 0, 0.5, 100, 0, 0.5, 100, 100, 0.5, 100, 100, 0.5, 0, 100, 0.5, 0, 100, 0.5, 0, 0, 0.5];
+  const s = { id: 's', note_id: 'n', tool: 'pen' as const, color: '#000', width, points: box, dash: 'dashed' as const };
+  // The eraser takes out 45..55 along the top side.
+  const left = cutStroke(s, 50, 0, 5, id)!;
+  const dashed = left.filter((p) => p.dash);
+  const solid = left.filter((p) => !p.dash);
+  // Right, bottom and left sides: still one dashed line, as drawn before.
+  expect(dashed.map((p) => p.points)).toEqual([box.slice(6)]);
+  // Top side: each dash on its own, where it was drawn; the one under the eraser is cut at its edge.
+  expect(solid.map((p) => [p.points[0], p.points[p.points.length - 3]])).toEqual([
+    [0, 9],
+    [16, 25],
+    [32, 41],
+    [55, 57],
+    [64, 73],
+    [80, 89],
+    [96, 100],
+  ]);
+  expect(solid.every((p) => !('dash' in p))).toBe(true);
+  // Not touched: nothing changes.
+  expect(cutStroke(s, 50, 50, 5, id)).toBeNull();
+});
