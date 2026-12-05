@@ -348,7 +348,7 @@ test('a single .lbd with 1000 notes (1001 files) imports: the outer zip limit is
   expect((await localState(page)).notes.filter((n) => n.title.startsWith('Card ')).length).toBe(1000);
 });
 
-test('importing keeps the file\'s stroke order when its strokes have no times, or the same time', async ({ page }) => {
+test('importing keeps the stroke order: by time when every stroke has one (older files list strokes out of order), else as the file lists them', async ({ page }) => {
   await setup(page);
   const line = (color: string, extra: Record<string, unknown> = {}) => ({ tool: 'pen', color, width: 3, points: [10, 10, 0.5, 60, 10, 0.5], ...extra });
   const colours = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c'];
@@ -356,6 +356,9 @@ test('importing keeps the file\'s stroke order when its strokes have no times, o
   await importBytes(page, 'order.lbd', lbd([
     { title: 'No times', strokes: colours.map((c) => line(c)) },
     { title: 'Same time', strokes: colours.map((c) => line(c, same)) },
+    // As older exports were: an edited stroke listed last, though it is underneath.
+    { title: 'Listed out of order', strokes: colours.map((c, i) => line(c, { created_at: new Date(Date.UTC(2024, 0, 1, 0, 0, i)).toISOString() })).reverse() },
+    { title: 'Some without a time', strokes: colours.map((c, i) => line(c, i % 2 ? {} : { created_at: new Date(Date.UTC(2024, 0, 1, 0, 0, 10 - i)).toISOString() })) },
   ]));
   const order = (title: string) =>
     page.evaluate((title) => {
@@ -366,4 +369,6 @@ test('importing keeps the file\'s stroke order when its strokes have no times, o
     }, title);
   await expect.poll(() => order('No times')).toEqual(colours);
   await expect.poll(() => order('Same time')).toEqual(colours);
+  await expect.poll(() => order('Listed out of order')).toEqual(colours);
+  await expect.poll(() => order('Some without a time')).toEqual(colours);
 });
