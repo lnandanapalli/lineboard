@@ -493,3 +493,33 @@ test('bringing a stroke to the front is a change history keeps; restoring puts t
   await expect(panel(page)).toHaveCount(0);
   await expect.poll(order).toEqual(['down', 'across']);
 });
+
+test('a note opened with changes left over saves no version when only the stored order differs', async ({ page }) => {
+  const { cdp, geo } = await setup(page);
+  const first = (await notes(page))[0];
+  await draw(cdp, geo, 50);
+  await draw(cdp, geo, 300);
+  await expect.poll(async () => (await notes(page))[0].strokes.length).toBe(2);
+  await newNote(page, 'Other');
+  await expect.poll(async () => (await localVersions(page)).filter((v) => v.note_id === first.id).length).toBe(1);
+  await openNote(page, first.title);
+  await page.waitForTimeout(300);
+
+  // Storage can list strokes in another order than they stack in (an edited stroke moves to the
+  // end there); with a change left over from the last visit, the note is checked on opening.
+  await page.evaluate((id) => {
+    const k = 'lb-local-strokes-' + id;
+    localStorage.setItem(k, JSON.stringify((JSON.parse(localStorage.getItem(k)!) as unknown[]).reverse()));
+    const rk = Object.keys(localStorage).find((x) => x.startsWith('lb-history-'))!;
+    const st = JSON.parse(localStorage[rk]);
+    st.dirty[id] = new Date().toISOString();
+    localStorage.setItem(rk, JSON.stringify(st));
+  }, first.id);
+  await page.reload();
+  await page.locator('.canvas-area[data-note]:not([aria-busy])').waitFor();
+  await expect.poll(() => page.evaluate(() => {
+    const rk = Object.keys(localStorage).find((x) => x.startsWith('lb-history-'))!;
+    return Object.keys(JSON.parse(localStorage[rk]).dirty).length;
+  })).toBe(0);
+  expect((await localVersions(page)).filter((v) => v.note_id === first.id)).toHaveLength(1);
+});
