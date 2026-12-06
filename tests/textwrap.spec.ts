@@ -222,7 +222,8 @@ test('typing a long text box grows it, and the page grows with it: the view foll
   expect(e.height).toBeGreaterThan(first.height * 30); // it grew a line at a time
   // The caret's line is on screen, and the board scrolled as the app scrolls (not the browser on its own).
   expect(e.y + e.height).toBeLessThanOrEqual(area.y + area.height + 2);
-  expect(await page.locator('.canvas-area').evaluate((el) => [el.scrollTop, el.scrollLeft])).toEqual([0, 0]);
+  // (The browser's own scroll is handed to the app on its scroll event, a frame later.)
+  await expect.poll(() => page.locator('.canvas-area').evaluate((el) => [el.scrollTop, el.scrollLeft])).toEqual([0, 0]);
   // The page reaches past the box: it can be scrolled further down.
   await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
   await page.mouse.wheel(0, 2000);
