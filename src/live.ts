@@ -39,6 +39,8 @@ interface Here {
 }
 
 const EVENT = 'm';
+/** Sending unencrypted: how long a check with the server that encryption is still off holds (ms). */
+const PLAIN_CHECK_MS = 5000;
 
 /** This device, as the others see it: "iPad · Safari". */
 export function thisDeviceName(): string {
@@ -170,12 +172,27 @@ export class LiveLink {
    */
   private async wrap(context: string, v: unknown): Promise<{ x: string } | { p: unknown } | null> {
     const vault = this.vault;
+    // Plain only after checking with the server, lately, that encryption is still off: it may have
+    // been turned on from another device, and nothing on the way would refuse plain messages.
+    if (vault && !vault.writeEncrypted && !vault.needsKey && !(await this.plainStillOk())) return null;
     if (vault?.writeEncrypted || vault?.needsKey) {
       if (!vault.key) return null;
       return { x: await seal(vault.key, context + ':' + this.userId, v) };
     }
     return { p: v };
   }
+
+  /** Has the account's encryption state been checked with the server in the last few seconds (checking now if not)? */
+  private async plainStillOk(): Promise<boolean> {
+    if (Date.now() - this.plainCheckedAt < PLAIN_CHECK_MS) return true;
+    this.plainCheck ??= this.vault!.refresh().then(
+      () => ((this.plainCheckedAt = Date.now()), true),
+      () => false, // offline or failed: send nothing rather than guess
+    ).finally(() => (this.plainCheck = null));
+    return this.plainCheck;
+  }
+  private plainCheckedAt = 0;
+  private plainCheck: Promise<boolean> | null = null;
 
   private async unwrap<T>(context: string, w: Wire): Promise<T | null> {
     if (typeof w.x === 'string') {

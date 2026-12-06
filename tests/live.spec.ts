@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { TEST_STORAGE } from './storageState';
 import { attachBoard, drag, eraserMode, PEN, send, stripY, tp } from './helpers';
-import { mockSupabase, type MockDb } from './mockSupabase';
+import { mockSupabase, USER_ID, type MockDb } from './mockSupabase';
 
 /**
  * Live sync between the account's own devices: which have the same note open (shown in the top
@@ -185,4 +185,56 @@ test('opening version history while another device’s change is marked stops dr
       }),
   );
   expect(frames).toBeLessThan(5);
+});
+
+test('encryption turned on from another device: nothing more goes out unencrypted', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  await expect(A.page.locator('.live-peer')).toHaveCount(1);
+  // A third device turns encryption on (its keys row, as the wizard saves it).
+  A.db.keys = { user_id: USER_ID, state: 'on', key_id: 'k2', kdf: { iterations: 1, salt: 'AAAA' }, pass_wrapped: 'v1.x', recovery_wrapped: 'v1.x' };
+  const from = (A.db.liveSent ?? []).length;
+  await A.page.waitForTimeout(5500); // past the last check that it was off
+  const y = stripY(A.geo, 0);
+  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 100, y, PEN, 1)]);
+  for (let i = 1; i <= 10; i++) {
+    await send(A.cdp, 'touchMove', [tp(A.geo.areaX + 100 + i * 20, y, PEN, 1)]);
+    await A.page.waitForTimeout(50);
+  }
+  await A.page.waitForTimeout(800);
+  const plain = (A.db.liveSent ?? []).slice(from).filter((m) => (m.payload as { p?: unknown }).p !== undefined);
+  expect(plain).toEqual([]);
+  void B;
+});
+
+/** The notes list in the sidebar, opened if it is not. */
+async function openList(page: Page) {
+  if (!(await page.locator('.app.sidebar-open').count())) await page.getByRole('button', { name: 'Notes', exact: true }).click();
+  await page.locator('.app.sidebar-open').waitFor();
+}
+
+test('switching notes while another device’s change is marked: the mark stays on its note', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  const first = (await A.page.locator('.title-input').inputValue())!;
+  // B makes a second note, then goes back to the first one (where A is).
+  await B.page.getByRole('button', { name: 'Notes', exact: true }).click();
+  await B.page.getByRole('button', { name: 'New note', exact: true }).click();
+  await B.page.locator('dialog[open] input.dlg-input').fill('Elsewhere');
+  await B.page.keyboard.press('Enter');
+  await expect(B.page.locator('.title-input')).toHaveValue('Elsewhere');
+  await openList(B.page);
+  await B.page.locator('.note-open', { hasText: first }).click();
+  await expect(B.page.locator('.title-input')).toHaveValue(first);
+  await expect(B.page.locator('.live-peer')).toHaveCount(1);
+  await openList(B.page); // ready to switch at once
+  const y = stripY(A.geo, 0);
+  await drag(A.cdp, A.geo.areaX + 100, y, A.geo.areaX + 300, y);
+  await expect.poll(() => colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 4000, intervals: [50] }).not.toBeNull();
+  // At once, B opens the other note: the mark is not drawn on it.
+  await B.page.locator('.note-open', { hasText: 'Elsewhere' }).click();
+  await expect(B.page.locator('.title-input')).toHaveValue('Elsewhere');
+  expect(await colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0))).toBeNull();
 });

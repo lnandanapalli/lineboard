@@ -632,6 +632,11 @@ export class Board {
       this.updateBusy();
     }
     if (!sameNote) this.dropImages(strokes);
+    if (noteId !== this.noteId) {
+      // Another note: what the other devices do on the last one is not shown on it.
+      this.flash = null;
+      this.remote = [];
+    }
     this.noteId = noteId;
     this.area.dataset.note = noteId; // which note the board shows (tests wait for it)
     this.strokes = [];
