@@ -613,7 +613,14 @@ export class App {
    * changes on top. Skipped, to be tried again later, while this device has changes on their way to
    * the store or one is made during the load: the loaded copy might not have them yet.
    */
-  private async refreshOpenNote(flash?: string): Promise<boolean> {
+  private refreshOpenNote(flash?: string): Promise<boolean> {
+    // One at a time: a load that started earlier could otherwise finish later and show older ink.
+    const run = this.refreshing.then(() => this.refreshOpenNoteNow(flash));
+    this.refreshing = run.catch(() => false);
+    return run;
+  }
+  private refreshing: Promise<unknown> = Promise.resolve();
+  private async refreshOpenNoteNow(flash?: string): Promise<boolean> {
     const n = this.current;
     if (!n || this.loadedNote !== n.id || this.queue.state !== 'saved' || !this.board.canRefresh(n.id)) return false;
     const before = this.changes;

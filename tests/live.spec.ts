@@ -103,3 +103,29 @@ test('without live sync (an older database), devices still catch up by checking'
   await B.page.waitForTimeout(1500);
   expect(await colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0))).toBeNull(); // not live
 });
+
+test('two changes saved in quick succession: a slow load of the first does not bring back older ink', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  await expect(B.page.locator('.live-peer')).toHaveCount(1);
+  // From now on, B's first load of the note's ink is slow: it answers with the ink as it was when asked.
+  let slow = true;
+  await B.page.route('**/rest/v1/strokes?*', async (route) => {
+    if (route.request().method() !== 'GET' || !slow) return route.fallback();
+    slow = false;
+    const rows = JSON.parse(JSON.stringify(A.db.strokes));
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.fulfill({ status: 200, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' }, body: JSON.stringify(rows) });
+  });
+  const y = stripY(A.geo, 0);
+  await drag(A.cdp, A.geo.areaX + 100, y, A.geo.areaX + 300, y);
+  await expect.poll(() => A.db.strokes.length).toBe(1);
+  await drag(A.cdp, A.geo.areaX + 400, y, A.geo.areaX + 600, y);
+  await expect.poll(() => A.db.strokes.length).toBe(2);
+  const second = () => colorAt(B.page, 1, B.geo.areaX + 500, stripY(B.geo, 0));
+  await expect.poll(second, { timeout: 4000 }).not.toBeNull();
+  await B.page.waitForTimeout(2000); // the slow load has answered by now
+  expect(await second()).not.toBeNull();
+  expect(await colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0))).not.toBeNull();
+});
