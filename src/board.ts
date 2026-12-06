@@ -2804,7 +2804,8 @@ export class Board {
       ctx.restore();
     }
     this.positionSelectBar(box);
-    this.drawOthers(ctx);
+    // Looking at another version of the note: what the other devices do now is not part of it.
+    if (!this.preview) this.drawOthers(ctx);
     if (this.tool === 'eraser' && this.eraserCursor) {
       ctx.beginPath();
       ctx.arc(this.eraserCursor.x, this.eraserCursor.y, ERASER_RADIUS, 0, Math.PI * 2);

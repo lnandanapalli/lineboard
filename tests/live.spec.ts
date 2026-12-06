@@ -144,3 +144,23 @@ test('a rename made just before a stroke still reaches the other device, though 
   // B's regular check (every 20 s) still sees the note changed, and picks up its new title.
   await expect(B.page.locator('.title-input')).toHaveValue('Renamed on A', { timeout: 45_000 });
 });
+
+test('another device’s ink is not drawn over a version being looked at in version history', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  await expect(B.page.locator('.live-peer')).toHaveCount(1);
+  await B.page.getByRole('button', { name: 'Version history' }).click();
+  await expect(B.page.getByRole('complementary', { name: 'Version history' })).toBeVisible();
+  const y = stripY(A.geo, 0);
+  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 100, y, PEN, 1)]);
+  for (let i = 1; i <= 10; i++) await send(A.cdp, 'touchMove', [tp(A.geo.areaX + 100 + i * 20, y, PEN, 1)]);
+  await expect.poll(() => (A.db.liveSent ?? []).length).toBeGreaterThan(0);
+  await B.page.waitForTimeout(600);
+  expect(await colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0))).toBeNull();
+  // Back to the note: it is shown.
+  await B.page.keyboard.press('Escape');
+  await expect(B.page.getByRole('complementary', { name: 'Version history' })).toHaveCount(0);
+  await expect.poll(() => colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 3000 }).not.toBeNull();
+  await send(A.cdp, 'touchEnd', []);
+});
