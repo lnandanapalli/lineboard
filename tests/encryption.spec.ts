@@ -332,6 +332,7 @@ test('with encryption on, what devices send each other live is encrypted too, an
   await attachBoard(page);
   await enableEncryption(page);
   await page.locator('.settings-close').click();
+  const from = (db.liveSent ?? []).length; // before this, encryption was off
   const tablet = await otherDevice(browser, db);
   await signIn(tablet);
   await tablet.getByLabel('Encryption passphrase').fill(PASS);
@@ -341,21 +342,21 @@ test('with encryption on, what devices send each other live is encrypted too, an
   await expect(page.locator('.live-peer')).toHaveCount(1);
   await expect(tablet.locator('.live-peer')).toHaveCount(1);
 
-  // Drawn on the tablet with the pen still down: shown on the other device, though only ciphertext went.
+  // Drawn on the tablet: shown on the other device at once (its regular check is every 20 s), and
+  // marked in the tablet's colour, though only ciphertext went between them.
   const y = stripY(T.geo, 0);
-  await send(T.cdp, 'touchStart', [tp(T.geo.areaX + 100, y, PEN, 1)]);
-  for (let i = 1; i <= 10; i++) await send(T.cdp, 'touchMove', [tp(T.geo.areaX + 100 + i * 20, y, PEN, 1)]);
-  const live = () =>
-    page.evaluate(([x, y]) => {
-      const c = document.querySelectorAll<HTMLCanvasElement>('.canvas-area canvas')[2];
+  await drag(T.cdp, T.geo.areaX + 100, y, T.geo.areaX + 300, y);
+  const at = (layer: number) =>
+    page.evaluate(([layer, x, y]) => {
+      const c = document.querySelectorAll<HTMLCanvasElement>('.canvas-area canvas')[layer];
       const r = c.getBoundingClientRect();
       const k = c.width / r.width;
       return c.getContext('2d')!.getImageData(Math.round((x - r.left) * k), Math.round((y - r.top) * k), 1, 1).data[3] > 100;
-    }, [T.geo.areaX + 200, y] as const);
-  await expect.poll(live, { timeout: 4000 }).toBe(true);
-  await send(T.cdp, 'touchEnd', []);
-  const sent = db.liveSent ?? [];
-  expect(sent.length).toBeGreaterThan(0);
+    }, [layer, T.geo.areaX + 200, y] as const);
+  await expect.poll(() => at(2), { timeout: 5000, intervals: [50] }).toBe(true);
+  expect(await at(1)).toBe(true);
+  const sent = (db.liveSent ?? []).slice(from);
+  expect(sent.filter((m) => m.event === 'm').length).toBeGreaterThan(0);
   for (const m of sent) {
     const p = m.payload as { x?: string; p?: unknown };
     expect(p.p).toBeUndefined();

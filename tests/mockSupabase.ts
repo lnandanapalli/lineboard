@@ -50,7 +50,7 @@ export interface MockDb {
   /** Set to make Realtime refuse the live channel (a database that predates live sync). */
   noLive?: boolean;
   /** Live messages relayed between devices (event and payload), for checks. */
-  liveSent?: { event: string; payload: unknown }[];
+  liveSent?: { event: string; payload: unknown; at: number }[];
   /** Bot check on (Supabase "CAPTCHA protection"): auth requests need a token; the ones received. */
   captcha?: boolean;
   captchaTokens?: string[];
@@ -642,7 +642,7 @@ function realtime(db: MockDb, ws: WebSocketRoute) {
     if (m.meta) diff(m.topic, {}, { [m.key]: { metas: [m.meta] } });
   };
   const relay = (from: Member, event: string, payload: unknown) => {
-    (db.liveSent ??= []).push({ event, payload });
+    (db.liveSent ??= []).push({ event, payload, at: Date.now() });
     for (const m of members) if (m !== from && m.topic === from.topic) push(m.ws, null, null, m.topic, 'broadcast', { type: 'broadcast', event, payload });
   };
   ws.onMessage((raw) => {
@@ -694,6 +694,7 @@ function realtime(db: MockDb, ws: WebSocketRoute) {
       if (payload.event === 'track') {
         const old = m.meta;
         m.meta = { ...(payload.payload as object), phx_ref: crypto.randomUUID() };
+        (db.liveSent ??= []).push({ event: 'presence', payload: payload.payload, at: Date.now() });
         diff(topic, { [m.key]: { metas: [m.meta] } }, old ? { [m.key]: { metas: [old] } } : {});
       } else if (payload.event === 'untrack' && m.meta) {
         diff(topic, {}, { [m.key]: { metas: [m.meta] } });
