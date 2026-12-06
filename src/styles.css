@@ -140,6 +140,10 @@ button { font: inherit; color: inherit; }
 .toggle.on .knob { background: var(--accent); }
 .toggle.on .knob::after { left: 14px; }
 
+.live-peers { display: flex; align-items: center; flex: none; padding: 0 4px; }
+.live-peer { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: #fff; font: 600 12px/1 system-ui, sans-serif; border: 2px solid var(--panel); margin-inline-start: -6px; }
+.live-peer:first-child { margin-inline-start: 0; }
+.live-peer.more { background: var(--muted); }
 .status { font-size: 13px; color: var(--muted); white-space: nowrap; display: grid; place-items: center; flex: none; padding: 0 4px; }
 .status-label { display: flex; align-items: center; gap: 6px; }
 .status-label::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }

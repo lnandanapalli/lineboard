@@ -87,3 +87,37 @@ select pg_temp.ok('11111111-1111-4111-8111-111111111111', 'aaaaaaaa-0000-4000-80
   $q$update storage.objects set metadata = '{"size": 15000000}' where name = '11111111-1111-4111-8111-111111111111/small'$q$);
 
 \echo 'all schema checks passed'
+
+\echo 'a live channel is only for its own account, and only while signed in'
+-- As Realtime asks: may this user listen on, or send to, the topic being joined?
+create function pg_temp.live(uid text, sid text, t text) returns text language plpgsql as $$
+declare listen boolean; send boolean;
+begin
+  perform set_config('realtime.topic', t, false);
+  perform pg_temp.as_user(uid, sid, 60);
+  insert into realtime.messages (topic, extension, event) values (t, 'broadcast', 'probe');
+  listen := exists (select 1 from realtime.messages m where m.topic = t);
+  execute 'reset role';
+  return 'listen=' || listen;
+exception when others then
+  execute 'reset role';
+  if sqlerrm !~* 'row-level security' then raise; end if;
+  return 'refused';
+end $$;
+do $$ begin
+  if pg_temp.live('11111111-1111-4111-8111-111111111111', 'aaaaaaaa-0000-4000-8000-000000000001', 'lb-live:11111111-1111-4111-8111-111111111111') <> 'listen=true' then
+    raise exception 'an account cannot use its own live channel';
+  end if;
+  if pg_temp.live('11111111-1111-4111-8111-111111111111', 'aaaaaaaa-0000-4000-8000-000000000001', 'lb-live:22222222-2222-4222-8222-222222222222') <> 'refused' then
+    raise exception 'an account could use another account''s live channel';
+  end if;
+  -- A session signed out (gone) cannot either.
+  if pg_temp.live('11111111-1111-4111-8111-111111111111', 'aaaaaaaa-0000-4000-8000-0000000000ff', 'lb-live:11111111-1111-4111-8111-111111111111') <> 'refused' then
+    raise exception 'a signed-out session could use the live channel';
+  end if;
+end $$;
+-- Listening on another account's channel shows nothing.
+select set_config('realtime.topic', 'lb-live:22222222-2222-4222-8222-222222222222', false);
+select pg_temp.as_user('11111111-1111-4111-8111-111111111111', 'aaaaaaaa-0000-4000-8000-000000000001', 60);
+do $$ begin if exists (select 1 from realtime.messages) then raise exception 'another account''s live channel could be listened to'; end if; end $$;
+reset role;

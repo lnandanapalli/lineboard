@@ -7,6 +7,7 @@ import { config, hasCloud } from './config';
 import { GUEST_MIGRATE, guestNotesWithInk, isGuestActive, keepSeparateKey, migrateGuestData, setGuestActive } from './guest';
 import { LocalStore } from './store/localStore';
 import { SupabaseStore } from './store/supabaseStore';
+import { LiveLink } from './live';
 import { forgetAllRememberedKeys, forgetRememberedKey, KeyVault } from './crypto/vault';
 import { AccountSecurity } from './account';
 import { lsGet, lsSet } from './util';
@@ -289,7 +290,7 @@ export function boot() {
         navigate('/home');
         toast('Your account and all its data have been deleted.');
       };
-      app = showApp(new App(store, { id: uid, email }, { signOut, account, onAccountDeleted }));
+      app = showApp(new App(store, { id: uid, email }, { signOut, account, onAccountDeleted, live: new LiveLink(sb, uid, vault) }));
       // Once per account: record which notes use which pictures, so deleting notes can tidy files up.
       void store.backfillImageUses().catch((e) => console.warn('Picture uses not recorded yet', e));
     };

@@ -283,6 +283,29 @@ begin
   end loop;
 end $$;
 
+-- ------------- Live sync between the account's own devices -------------
+
+-- Each account has one private Realtime channel, "lb-live:<user id>": its devices tell each other
+-- which note they have open and send ink as it is drawn (encrypted when notes are). Only that
+-- account's signed-in sessions (with two-step verification if it is on) may join, listen or send.
+-- Nothing is stored. Without Realtime (plain PostgreSQL) this is skipped and devices catch up by
+-- checking now and then, as before.
+do $$
+begin
+  if to_regclass('realtime.messages') is null then
+    raise notice 'Realtime is not available: live sync between devices stays off.';
+    return;
+  end if;
+  execute 'drop policy if exists "own live channel: listen" on realtime.messages';
+  execute 'drop policy if exists "own live channel: send" on realtime.messages';
+  execute $p$create policy "own live channel: listen" on realtime.messages for select to authenticated
+    using ((select realtime.topic()) = 'lb-live:' || (select auth.uid())::text
+           and realtime.messages.extension in ('broadcast', 'presence') and (select public.access_ok()))$p$;
+  execute $p$create policy "own live channel: send" on realtime.messages for insert to authenticated
+    with check ((select realtime.topic()) = 'lb-live:' || (select auth.uid())::text
+                and realtime.messages.extension in ('broadcast', 'presence') and (select public.access_ok()))$p$;
+end $$;
+
 -- The signed-in user's devices (sessions), newest activity first.
 create or replace function public.list_my_sessions()
 returns table (id uuid, created_at timestamptz, last_active timestamptz, user_agent text, ip text, aal text, is_current boolean)

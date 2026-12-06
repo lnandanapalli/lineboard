@@ -101,6 +101,7 @@ function Toolbar({ app, inert }: { app: App; inert: boolean }) {
       <StripControls app={app} />
       <div className="spacer" />
       {app.opts.signIn && <SignInButton app={app} where="toolbar" />}
+      <LivePeers app={app} />
       <Status app={app} />
       <IconButton icon={icons.rotate} title="Rotate right" className="rotate-btn" hidden={!rotateShown} onClick={() => orientation.rotateRight()} />
       <IconButton icon={icons.history} title="Version history" className={historyPanel ? 'active' : ''} onClick={() => void app.openHistory()} />
@@ -320,6 +321,26 @@ function StripControls({ app }: { app: App }) {
       <IconButton icon={icons.up} title={withShortcut('Previous strip', 'Up')} className="step-btn" hidden={mode === 'split'} onClick={() => app.stepLine(-1)} />
       <IconButton icon={icons.down} title={withShortcut('Next strip', 'Down')} className="step-btn" hidden={mode === 'split'} onClick={() => app.stepLine(1)} />
       <IconButton icon={icons.lockAll} title="Lock all strips" onClick={() => app.lockAll()} />
+    </div>
+  );
+}
+
+/** The account's other devices with this note open too: a dot in each one's colour (its ink is shown in it). */
+function LivePeers({ app }: { app: App }) {
+  useView(app, 'live');
+  useView(app, 'notes'); // another note opened
+  const peers = app.livePeers();
+  if (!peers.length) return null;
+  const label = `Also open on ${peers.map((p) => p.name).join(', ')}. Their ink shows in their colour as it is drawn.`;
+  return (
+    <div className="live-peers" role="status" aria-label={label} title={label}>
+      {peers.slice(0, 4).map((p) => (
+        <span key={p.id} className="live-peer" style={{ background: p.color }} aria-hidden="true">
+          {/* The kind of device ("Safari on iPad": I) */}
+          {(p.name.split(' on ').pop() ?? p.name).slice(0, 1).toUpperCase()}
+        </span>
+      ))}
+      {peers.length > 4 && <span className="live-peer more" aria-hidden="true">+{peers.length - 4}</span>}
     </div>
   );
 }

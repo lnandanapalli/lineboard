@@ -53,6 +53,12 @@ your hand sits, scroll the page underneath, and keep writing. That line is where
 - **Changes from other devices.** Coming back to the tab picks up notes and notebooks changed elsewhere. An
   action on something another device has deleted meanwhile (renaming it, moving a note into it) fails with
   a clear message instead of silently doing nothing, and the app catches up.
+- **Live between your own devices.** With the same note open on two of your devices (signed in to the same
+  account), each shows the other in the top bar as a dot in its own colour. Ink being drawn appears on the
+  other device as it is drawn, in that colour with the device's name at the tip. Once a change is saved,
+  the other device shows it at once, marked briefly in that colour. It works only between one account's
+  devices: there is no sharing with other people. With encryption on, what the devices send each other is
+  encrypted too.
 - **Clear page.** The toolbar button next to Undo and Redo erases everything on the page after asking. It is
   one undo step, and the page as it was stays in version history.
 - **Search** (Ctrl/⌘ K, or Search in the sidebar): note titles and notebook names, each result labelled. Forgiving
@@ -227,6 +233,10 @@ password-reset emails work.
 
 Built in:
 
+- **Live sync stays within the account:** each account's devices meet on one private Realtime channel,
+  `lb-live:<user id>`, which the schema lets only that account's signed-in sessions join (the "own live
+  channel" rules on `realtime.messages`). Nothing sent there is stored. Without those rules (before the schema
+  is run again), devices simply catch up by checking every 20 seconds, as before.
 - **Data isolation:** row-level security: every account reaches only its own rows and picture files, and a device that was signed out elsewhere loses access at once (`access_ok()` in the schema).
 - **Optional user protections:** end-to-end encryption, two-step verification, passkeys, a list of signed-in devices, and a fresh password check before sensitive changes ("Confirm it's you"), plus an authenticator code when two-step verification is on.
 - **Deleting the account** needs a sign-in or confirmation from the last 10 minutes, checked by the database itself (`delete_my_account()`), so a session left signed in cannot delete the account on its own.
