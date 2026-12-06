@@ -236,5 +236,7 @@ test('switching notes while another device’s change is marked: the mark stays 
   // At once, B opens the other note: the mark is not drawn on it.
   await B.page.locator('.note-open', { hasText: 'Elsewhere' }).click();
   await expect(B.page.locator('.title-input')).toHaveValue('Elsewhere');
+  // The board draws on the next frame: let it (the mark would last far longer than this).
+  await B.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   expect(await colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0))).toBeNull();
 });
