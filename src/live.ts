@@ -5,8 +5,8 @@ import type { KeyVault } from './crypto/vault';
 import { uuid } from './util';
 
 /**
- * Live sync between this account's own devices: which of them have the same note open, the ink
- * they are drawing as they draw it, and a nudge as soon as a change of theirs is saved.
+ * Live sync between this account's own devices: which of them have the same note open, and a nudge
+ * once a change of theirs is saved (at most once a second, between strokes), so it shows at once.
  *
  * Only for one account's devices: each account has one private channel, which the database lets
  * only that account join (supabase/schema.sql, "own live channel"). Nothing here is stored on the
@@ -20,17 +20,8 @@ export interface Peer {
   note: string | null;
 }
 
-/** What one device tells the others. */
-export type LiveMsg =
-  /**
-   * Ink being drawn (gesture `g`): its points from index `from` on. A shape being dragged changes as a
-   * whole, so it comes whole each time, as `parts` (some shapes are several lines).
-   */
-  | { t: 'ink'; note: string; g: number; from: number; pts: number[]; parts?: number[][]; tool: 'pen' | 'highlighter'; color: string; width: number; dash?: 'dashed' | 'dotted' }
-  /** That ink is finished (or was dropped): it is being saved. */
-  | { t: 'end'; note: string; g: number }
-  /** Changes to this note are saved: load it again. */
-  | { t: 'saved'; note: string };
+/** What one device tells the others: changes to this note are saved, load it again. */
+export type LiveMsg = { t: 'saved'; note: string };
 
 /** The note and device name a device shows the others. */
 interface Here {
@@ -210,8 +201,7 @@ export class LiveLink {
     if (!w || typeof w.from !== 'string' || w.from === this.id) return;
     const m = await this.unwrap<LiveMsg>('live', w);
     if (!m || typeof m !== 'object' || typeof m.note !== 'string') return;
-    if (m.t !== 'ink' && m.t !== 'end' && m.t !== 'saved') return;
-    if (m.t === 'ink' && !validInk(m)) return;
+    if (m.t !== 'saved') return;
     this.onMessage(w.from, m);
   }
 
@@ -254,26 +244,4 @@ interface Wire {
   from?: string;
   x?: unknown;
   p?: unknown;
-}
-
-const MAX_LIVE_POINTS = 60_000;
-const numbers = (a: unknown): a is number[] => Array.isArray(a) && a.length % 3 === 0 && a.every((v) => typeof v === 'number' && Number.isFinite(v));
-
-/** Ink from another device is drawn here: only what drawing it needs, in sane amounts. */
-function validInk(m: Extract<LiveMsg, { t: 'ink' }>) {
-  return (
-    Number.isInteger(m.g) &&
-    Number.isInteger(m.from) &&
-    m.from >= 0 &&
-    numbers(m.pts) &&
-    m.from + m.pts.length <= MAX_LIVE_POINTS &&
-    (m.parts === undefined || (Array.isArray(m.parts) && m.parts.length <= 8 && m.parts.every((p) => numbers(p) && p.length <= MAX_LIVE_POINTS))) &&
-    (m.tool === 'pen' || m.tool === 'highlighter') &&
-    typeof m.color === 'string' &&
-    m.color.length <= 32 &&
-    typeof m.width === 'number' &&
-    m.width > 0 &&
-    m.width <= 100 &&
-    (m.dash === undefined || m.dash === 'dashed' || m.dash === 'dotted')
-  );
 }

@@ -5,8 +5,8 @@ import { mockSupabase, USER_ID, type MockDb } from './mockSupabase';
 
 /**
  * Live sync between the account's own devices: which have the same note open (shown in the top
- * bar), ink shown on the others as it is drawn, in the drawing device's colour, and changes shown
- * as soon as they are saved, not at the next check.
+ * bar), and changes shown on the others as soon as they are saved (not at the next check), marked in
+ * the device's colour. Nothing goes out mid-stroke, and at most one message a second.
  */
 
 async function device(browser: Browser, db?: MockDb, ua?: string) {
@@ -21,7 +21,7 @@ async function device(browser: Browser, db?: MockDb, ua?: string) {
 }
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 
-/** What is drawn at (x, y) on one of the board's layers: 1 = ink, 2 = live (being drawn, others' ink). Null: nothing. */
+/** What is drawn at (x, y) on one of the board's layers: 1 = ink, 2 = live (being drawn, another device's change marked). Null: nothing. */
 const colorAt = (page: Page, layer: 1 | 2, x: number, y: number) =>
   page.evaluate(
     ([layer, x, y]) => {
@@ -35,7 +35,7 @@ const colorAt = (page: Page, layer: 1 | 2, x: number, y: number) =>
     [layer, x, y] as const,
   );
 
-test('another device on the same note shows in the top bar, and its ink shows as it is drawn and once saved', async ({ browser }) => {
+test('another device on the same note shows in the top bar, and its ink shows once the stroke is saved, marked in its colour', async ({ browser }) => {
   test.setTimeout(60_000);
   const A = await device(browser, undefined, IPAD);
   const B = await device(browser, A.db);
@@ -44,21 +44,30 @@ test('another device on the same note shows in the top bar, and its ink shows as
   await expect(B.page.locator('.live-peers')).toHaveAttribute('aria-label', /Also open on Safari on iPad/);
   await expect(A.page.locator('.live-peer')).toHaveCount(1);
 
-  // A starts a line and keeps the pen down: B shows it already, on its live layer, not in black.
+  // A draws a line and keeps the pen down: nothing is sent, and B shows nothing yet.
   const y = stripY(A.geo, 0);
   const x0 = A.geo.areaX + 100;
+  const sent = () => (A.db.liveSent ?? []).filter((m) => m.event === 'm').length;
+  const before = sent();
   await send(A.cdp, 'touchStart', [tp(x0, y, PEN, 1)]);
-  for (let i = 1; i <= 10; i++) await send(A.cdp, 'touchMove', [tp(x0 + i * 20, y, PEN, 1)]);
+  for (let i = 1; i <= 10; i++) {
+    await send(A.cdp, 'touchMove', [tp(x0 + i * 20, y, PEN, 1)]);
+    await A.page.waitForTimeout(60);
+  }
+  await A.page.waitForTimeout(500);
+  expect(sent()).toBe(before);
   const bx = B.geo.areaX + 200, by = stripY(B.geo, 0);
-  await expect.poll(() => colorAt(B.page, 2, bx, by), { timeout: 3000 }).not.toBeNull();
-  const drawn = await colorAt(B.page, 2, bx, by);
-  expect(drawn).not.toBe('rgb(0,0,0)'); // in A's colour, not the ink's
-  expect(await colorAt(B.page, 1, bx, by)).toBeNull(); // not saved yet
-  await send(A.cdp, 'touchEnd', []);
+  expect(await colorAt(B.page, 1, bx, by)).toBeNull();
+  expect(await colorAt(B.page, 2, bx, by)).toBeNull();
 
-  // Saved: B shows it as ink within moments (its regular check is every 20 s).
-  await expect.poll(() => colorAt(B.page, 1, bx, by), { timeout: 4000 }).not.toBeNull();
-  await expect.poll(() => colorAt(B.page, 2, B.geo.areaX + 290, by), { timeout: 3000 }).toBeNull(); // the copy drawn live went
+  // Pen up and saved: B shows it as ink within moments (its regular check is every 20 s), marked in A's colour.
+  await send(A.cdp, 'touchEnd', []);
+  await expect.poll(() => colorAt(B.page, 1, bx, by), { timeout: 4000, intervals: [50] }).not.toBeNull();
+  const mark = await colorAt(B.page, 2, bx, by);
+  expect(mark).not.toBeNull();
+  expect(mark).not.toBe('rgb(0,0,0)'); // in A's colour, not the ink's
+  expect(sent()).toBe(before + 1);
+  await expect.poll(() => colorAt(B.page, 2, bx, by), { timeout: 4000 }).toBeNull(); // the mark fades
 
   // Erased on A: gone on B within moments too.
   await eraserMode(A.page, 'Whole strokes');
@@ -70,6 +79,27 @@ test('another device on the same note shows in the top bar, and its ink shows as
   await expect(A.page.locator('.live-peer')).toHaveCount(0);
 });
 
+test('writing quickly, stroke after stroke: at most one message a second, and every stroke arrives', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  await expect(A.page.locator('.live-peer')).toHaveCount(1);
+  const said = () => (A.db.liveSent ?? []).filter((m) => m.event === 'm');
+  const before = said().length;
+  const y = stripY(A.geo, 0);
+  // Twelve short strokes, like letters, lifting the pen between them.
+  for (let i = 0; i < 12; i++) {
+    await drag(A.cdp, A.geo.areaX + 60 + i * 50, y - 10, A.geo.areaX + 90 + i * 50, y + 10);
+    await A.page.waitForTimeout(250);
+  }
+  await expect.poll(() => A.db.strokes.length).toBe(12);
+  // The last one reaches B too.
+  await expect.poll(() => colorAt(B.page, 1, B.geo.areaX + 60 + 11 * 50 + 15, stripY(B.geo, 0)), { timeout: 4000 }).not.toBeNull();
+  const times = said().slice(before).map((m) => m.at);
+  expect(times.length).toBeGreaterThan(0);
+  expect(times.length).toBeLessThan(12);
+  for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(900);
+});
 test('a device on another note is not shown, and nothing is sent to it', async ({ browser }) => {
   test.setTimeout(60_000);
   const A = await device(browser);
@@ -145,7 +175,7 @@ test('a rename made just before a stroke still reaches the other device, though 
   await expect(B.page.locator('.title-input')).toHaveValue('Renamed on A', { timeout: 45_000 });
 });
 
-test('another device’s ink is not drawn over a version being looked at in version history', async ({ browser }) => {
+test('another device’s change is not marked over a version being looked at in version history', async ({ browser }) => {
   test.setTimeout(60_000);
   const A = await device(browser);
   const B = await device(browser, A.db);
@@ -153,18 +183,17 @@ test('another device’s ink is not drawn over a version being looked at in vers
   await B.page.getByRole('button', { name: 'Version history' }).click();
   await expect(B.page.getByRole('complementary', { name: 'Version history' })).toBeVisible();
   const y = stripY(A.geo, 0);
-  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 100, y, PEN, 1)]);
-  for (let i = 1; i <= 10; i++) await send(A.cdp, 'touchMove', [tp(A.geo.areaX + 100 + i * 20, y, PEN, 1)]);
-  await expect.poll(() => (A.db.liveSent ?? []).length).toBeGreaterThan(0);
-  await B.page.waitForTimeout(600);
-  expect(await colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0))).toBeNull();
-  // Back to the note: it is shown.
+  await drag(A.cdp, A.geo.areaX + 100, y, A.geo.areaX + 300, y);
+  await expect.poll(() => (A.db.liveSent ?? []).filter((m) => m.event === 'm').length).toBeGreaterThan(0);
+  for (let i = 0; i < 6; i++) {
+    await B.page.waitForTimeout(150);
+    expect(await colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0))).toBeNull();
+  }
+  // Back to the note: the change is on it.
   await B.page.keyboard.press('Escape');
   await expect(B.page.getByRole('complementary', { name: 'Version history' })).toHaveCount(0);
-  await expect.poll(() => colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 3000 }).not.toBeNull();
-  await send(A.cdp, 'touchEnd', []);
+  await expect.poll(() => colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 4000 }).not.toBeNull();
 });
-
 test('opening version history while another device’s change is marked stops drawing frames', async ({ browser }) => {
   test.setTimeout(60_000);
   const A = await device(browser);
@@ -191,18 +220,27 @@ test('encryption turned on from another device: nothing more goes out unencrypte
   test.setTimeout(60_000);
   const A = await device(browser);
   const B = await device(browser, A.db);
+  const first = (await A.page.locator('.title-input').inputValue())!;
+  // A has a second note to switch to (each switch tells the other devices which note is open).
+  await A.page.getByRole('button', { name: 'Notes', exact: true }).click();
+  await A.page.getByRole('button', { name: 'New note', exact: true }).click();
+  await A.page.locator('dialog[open] input.dlg-input').fill('Elsewhere');
+  await A.page.keyboard.press('Enter');
+  await expect(A.page.locator('.title-input')).toHaveValue('Elsewhere');
+  await openList(A.page);
+  await A.page.locator('.note-open', { hasText: first }).click();
   await expect(A.page.locator('.live-peer')).toHaveCount(1);
   // A third device turns encryption on (its keys row, as the wizard saves it).
   A.db.keys = { user_id: USER_ID, state: 'on', key_id: 'k2', kdf: { iterations: 1, salt: 'AAAA' }, pass_wrapped: 'v1.x', recovery_wrapped: 'v1.x' };
+  // Within moments of the last check that it was off, A may still go out unencrypted; not after.
+  await A.page.waitForTimeout(5500);
   const from = (A.db.liveSent ?? []).length;
-  await A.page.waitForTimeout(5500); // past the last check that it was off
+  await openList(A.page);
+  await A.page.locator('.note-open', { hasText: 'Elsewhere' }).click();
+  await expect(A.page.locator('.title-input')).toHaveValue('Elsewhere');
   const y = stripY(A.geo, 0);
-  await send(A.cdp, 'touchStart', [tp(A.geo.areaX + 100, y, PEN, 1)]);
-  for (let i = 1; i <= 10; i++) {
-    await send(A.cdp, 'touchMove', [tp(A.geo.areaX + 100 + i * 20, y, PEN, 1)]);
-    await A.page.waitForTimeout(50);
-  }
-  await A.page.waitForTimeout(800);
+  await drag(A.cdp, A.geo.areaX + 100, y, A.geo.areaX + 300, y);
+  await A.page.waitForTimeout(2000);
   const plain = (A.db.liveSent ?? []).slice(from).filter((m) => (m.payload as { p?: unknown }).p !== undefined);
   expect(plain).toEqual([]);
   void B;

@@ -25,15 +25,6 @@ const ADDED_GLOW = 'rgba(34, 197, 94, 0.35)';
 /** How long another device's change stays marked in its colour after it arrives (ms). */
 const FLASH_MS = 1800;
 
-/** Ink being drawn on another of the account's devices, shown in that device's colour. */
-export interface RemoteInk {
-  /** The device's colour, and its name on a tag at the tip of the line. */
-  color: string;
-  label: string;
-  /** Its lines: one, or several for some shapes. */
-  lines: Stroke[];
-}
-
 /** Points in one stroke, at most (x, y, pressure each): 60,000 numbers, as the database and files accept. */
 
 /** Logical page width. All stroke coordinates live in this space. */
@@ -479,13 +470,8 @@ export class Board {
    */
   private preview: { items: { c: Cached; mark: 'added' | 'removed' | null }[]; drag: { pointerId: number; x0: number; y0: number; sx: number; sy: number } | null } | null = null;
 
-  /** Ink being drawn on the account's other devices. */
-  private remote: RemoteInk[] = [];
   /** Another device's change just shown: what it added or changed, and what it took away. */
   private flash: { color: string; at: number; changed: Cached[]; removed: Cached[] } | null = null;
-  /** The ink being drawn here, as last reported by liveInk (a new gesture gets a new number). */
-  private liveOf: ActiveInput | null = null;
-  private liveSeq = 0;
 
   private dirty = { bg: false, ink: false, live: false, margin: false };
   private rafId = 0;
@@ -584,39 +570,9 @@ export class Board {
     return true;
   }
 
-  /**
-   * The ink being drawn here now, for the account's other devices to show as it is drawn: a line
-   * (its points so far) or a shape being dragged (all its lines). `g` changes with each new line.
-   * Null when nothing is being drawn.
-   */
-  liveInk(): { g: number; note: string; tool: 'pen' | 'highlighter'; color: string; width: number; dash?: 'dashed' | 'dotted'; points: number[] | null; parts: number[][] | null } | null {
-    const a = this.active;
-    if (!a || this.preview || (a.kind !== 'draw' && !a.shape)) return null;
-    if (a !== this.liveOf) {
-      this.liveOf = a;
-      this.liveSeq++;
-    }
-    if (a.shape) {
-      const st = this.shapeStroke([]);
-      return { g: this.liveSeq, note: this.noteId, tool: 'pen', color: st.color, width: st.width, dash: st.dash, points: null, parts: this.shapeOf(a).filter((p) => p.length) };
-    }
-    const hl = this.tool === 'highlighter';
-    return {
-      g: this.liveSeq,
-      note: this.noteId,
-      tool: hl ? 'highlighter' : 'pen',
-      color: hl ? this.settings.highlighterColor : this.settings.penColor,
-      width: hl ? this.settings.highlighterWidth : this.settings.penWidth,
-      points: a.points,
-      parts: null,
-    };
-  }
-
-  /** Show what the account's other devices are drawing on this note now. */
-  setRemoteInk(ink: RemoteInk[]) {
-    if (!ink.length && !this.remote.length) return;
-    this.remote = ink;
-    this.invalidate('live');
+  /** Is the pen (or a finger, or the mouse) on the board, doing something? */
+  get inputActive() {
+    return !!this.active;
   }
 
   setStrokes(noteId: string, strokes: Stroke[]) {
@@ -633,9 +589,8 @@ export class Board {
     }
     if (!sameNote) this.dropImages(strokes);
     if (noteId !== this.noteId) {
-      // Another note: what the other devices do on the last one is not shown on it.
+      // Another note: another device's change to the last one is not marked on it.
       this.flash = null;
-      this.remote = [];
     }
     this.noteId = noteId;
     this.area.dataset.note = noteId; // which note the board shows (tests wait for it)
@@ -2810,7 +2765,7 @@ export class Board {
       ctx.restore();
     }
     this.positionSelectBar(box);
-    // Looking at another version of the note: what the other devices do now is not part of it.
+    // Looking at another version of the note: another device's change now is not part of it.
     if (!this.preview) this.drawOthers(ctx);
     if (this.tool === 'eraser' && this.eraserCursor) {
       ctx.beginPath();
@@ -2821,10 +2776,7 @@ export class Board {
     }
   }
 
-  /**
-   * The account's other devices: what they are drawing now, in each device's colour with its name at
-   * the tip, and their change that just arrived, marked in their colour and fading.
-   */
+  /** Another of the account's devices' change that just arrived, marked in its colour and fading. */
   private drawOthers(ctx: CanvasRenderingContext2D) {
     const f = this.flash;
     if (f) {
@@ -2856,37 +2808,6 @@ export class Board {
         ctx.restore();
       }
     }
-    for (const r of this.remote) {
-      let tip: [number, number] | null = null;
-      for (const s of r.lines) {
-        if (s.points.length < 3) continue;
-        ctx.save();
-        ctx.globalAlpha = 0.85;
-        this.drawStroke(ctx, { s: { ...s, color: r.color }, minX: 0, minY: 0, maxX: 0, maxY: 0, variable: byPressure(s.tool, s.points), path: null });
-        ctx.restore();
-        tip = [s.points[s.points.length - 3], s.points[s.points.length - 2]];
-      }
-      if (tip) this.drawTag(ctx, tip[0], tip[1], r.label, r.color);
-    }
-  }
-
-  /** A device's name on a tag in its colour, just past (x, y). */
-  private drawTag(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, color: string) {
-    const k = 1 / this.scale;
-    ctx.save();
-    ctx.font = `600 ${11 * k}px system-ui, sans-serif`;
-    const w = ctx.measureText(text).width + 10 * k;
-    const h = 16 * k;
-    const left = Math.min(x + 6 * k, PAGE_W - w);
-    const top = y + 6 * k;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.roundRect(left, top, w, h, 4 * k);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, left + 5 * k, top + h / 2);
-    ctx.restore();
   }
 
   /** Split mode: a tinted mask over each locked pane (the page still shows through) and the divider. */

@@ -1,5 +1,5 @@
 import { HL_COLORS, PEN_COLORS } from './colors';
-import { Board, PAGE_W, type RemoteInk } from './board';
+import { Board, PAGE_W } from './board';
 import type { LiveLink, LiveMsg } from './live';
 import { SettingsPanel } from './ui/Settings';
 import type { AccountSecurity } from './account';
@@ -102,12 +102,13 @@ export function isLight(color: string) {
 const missingNote = (n: number) =>
   `Downloaded, but ${n === 1 ? '1 picture' : `${n} pictures`} could not be read and ${n === 1 ? 'is' : 'are'} not in the file. Check your connection and export again.`;
 
-/** Live sync: how often ink being drawn is sent (ms), and at most how many numbers at a time. */
-const LIVE_TICK_MS = 120;
-const LIVE_CHUNK = 6000;
-/** Another device's ink is shown until its save arrives, or this long after it ended or went quiet. */
-const GHOST_AFTER_END_MS = 5000;
-const GHOST_IDLE_MS = 10_000;
+/** Live sync: how often this device checks what to tell the others (ms; nothing is sent unless there is news). */
+const LIVE_TICK_MS = 200;
+/**
+ * At most one "saved" a second for a note, and only between strokes: writing, with the pen lifted
+ * between letters, stays at one message a second (each costs the account's Realtime quota).
+ */
+const LIVE_SAVED_EVERY_MS = 1000;
 /** A change from another device that could not be shown yet (something under way here) is tried again. */
 const LIVE_RETRY_MS = 700;
 const LIVE_RETRY_FOR_MS = 30_000;
@@ -126,16 +127,6 @@ function peerColors(ids: string[]): Map<string, string> {
     out.set(id, PEER_COLORS[i]);
   }
   return out;
-}
-
-/** Ink being drawn on another device, as received so far. */
-interface Ghost {
-  from: string;
-  note: string;
-  lines: Stroke[];
-  /** When it last grew, and when it ended (0: not yet). */
-  seen: number;
-  ended: number;
 }
 
 export class App {
@@ -288,7 +279,6 @@ export class App {
     this.queue.onState = (s) => {
       this.syncState = s;
       this.renderStatus();
-      if (s === 'saved') this.liveSaved();
     };
     this.boardHost = h('div', { class: 'board-host' });
     this.buildSettings();
@@ -656,27 +646,20 @@ export class App {
 
   /** Notes changed here whose changes are on their way: the other devices are told once they are saved. */
   private liveChanged = new Set<string>();
-  /** The ink being drawn here, as far as it was sent: its gesture, and how much of it went. */
-  private liveSent: { g: number; note: string; n: number; parts: string } | null = null;
-  /** Ink being drawn on the other devices, by device and gesture. */
-  private ghosts = new Map<string, Ghost>();
+  /** When the other devices were last told of a saved change. */
+  private liveSaidAt = 0;
   /** Another device saved a change to the open note: load it (again until it can be shown). */
   private liveLoad: { from: string; timer: number } | null = null;
 
   /**
-   * Live sync with the account's other devices: say which note is open here, send ink as it is
-   * drawn (only while another device has that note open), show theirs, and load their changes as
-   * soon as they are saved, marked in their colour.
+   * Live sync with the account's other devices: say which note is open here, tell the devices with
+   * that note open when a change made here is saved, and load theirs as soon as they say, marked in
+   * their colour.
    */
   private startLive() {
     const live = this.opts.live;
     if (!live) return;
-    live.onPeers = () => {
-      // Ink from a device that left goes with it.
-      for (const [k, g] of this.ghosts) if (!live.peers.some((p) => p.id === g.from)) this.ghosts.delete(k);
-      this.showGhosts();
-      this.bump('live');
-    };
+    live.onPeers = () => this.bump('live');
     live.onMessage = (from, m) => this.liveMessage(from, m);
     void live.start();
     // Closing or leaving the page: the other devices stop showing this one at once.
@@ -715,91 +698,32 @@ export class App {
     if (note !== this.shownNote) {
       this.shownNote = note;
       if (before || live.peers.some((p) => p.note === note)) this.bump('live');
-      this.showGhosts();
     }
-    this.sendInk();
-    // Ink that finished (or stopped coming) without its save arriving: let it go.
-    const now = Date.now();
-    let gone = false;
-    for (const [k, g] of this.ghosts)
-      if ((g.ended && now - g.ended > GHOST_AFTER_END_MS) || now - g.seen > GHOST_IDLE_MS) {
-        this.ghosts.delete(k);
-        gone = true;
-      }
-    if (gone) this.showGhosts();
+    this.liveSaved();
   }
   /** The note last told to the other devices. */
   private shownNote: string | null = null;
 
-  /** Send what was drawn here since the last tick. */
-  private sendInk() {
-    const live = this.opts.live!;
-    const ink = this.board.liveInk();
-    const sent = this.liveSent;
-    if (sent && (!ink || ink.g !== sent.g || ink.note !== sent.note)) {
-      live.send({ t: 'end', note: sent.note, g: sent.g });
-      this.liveSent = null;
-    }
-    if (!ink || !ink.note || !live.watched(ink.note)) {
-      this.liveSent = null;
-      return;
-    }
-    const base = { t: 'ink' as const, note: ink.note, g: ink.g, tool: ink.tool, color: ink.color, width: ink.width, ...(ink.dash ? { dash: ink.dash } : {}) };
-    if (ink.parts) {
-      const parts = JSON.stringify(ink.parts);
-      if (this.liveSent?.parts === parts) return;
-      live.send({ ...base, from: 0, pts: [], parts: ink.parts });
-      this.liveSent = { g: ink.g, note: ink.note, n: 0, parts };
-      return;
-    }
-    const pts = ink.points ?? [];
-    const from = this.liveSent?.n ?? 0;
-    if (pts.length <= from && this.liveSent) return;
-    // A long line is sent a piece at a time (a message has a size limit).
-    const to = Math.min(pts.length, from + LIVE_CHUNK);
-    live.send({ ...base, from, pts: pts.slice(from, to) });
-    this.liveSent = { g: ink.g, note: ink.note, n: to, parts: '' };
+  /**
+   * This device's changes are saved: tell the devices that have those notes open. Not mid-stroke,
+   * and not more than once a second: what is saved meanwhile goes with the next one.
+   */
+  private liveSaved() {
+    const live = this.opts.live;
+    if (!live || !this.liveChanged.size || this.queue.state !== 'saved' || this.board?.inputActive) return;
+    if (Date.now() - this.liveSaidAt < LIVE_SAVED_EVERY_MS) return;
+    let said = false;
+    for (const note of this.liveChanged)
+      if (live.watched(note)) {
+        live.send({ t: 'saved', note });
+        said = true;
+      }
+    this.liveChanged.clear();
+    if (said) this.liveSaidAt = Date.now();
   }
 
   private liveMessage(from: string, m: LiveMsg) {
-    const key = from + ':' + ('g' in m ? m.g : '');
-    if (m.t === 'saved') {
-      if (m.note === this.current?.id) this.loadLive(from);
-      return;
-    }
-    if (m.t === 'end') {
-      const g = this.ghosts.get(key);
-      if (g) g.ended = Date.now();
-      return;
-    }
-    let g = this.ghosts.get(key);
-    if (!g || m.from === 0) {
-      if (m.from !== 0) return; // its start was missed: its save will show it
-      g = { from, note: m.note, lines: [], seen: 0, ended: 0 };
-      this.ghosts.set(key, g);
-    }
-    const style = { id: '', note_id: m.note, tool: m.tool, color: m.color, width: m.width, ...(m.dash ? { dash: m.dash } : {}) };
-    if (m.parts) g.lines = m.parts.map((points) => ({ ...style, points }));
-    else {
-      const have = g.lines[0]?.points.length ?? 0;
-      if (m.from !== have) return; // out of step: wait for its save
-      g.lines = [{ ...style, points: (g.lines[0]?.points ?? []).concat(m.pts) }];
-    }
-    g.seen = Date.now();
-    this.showGhosts();
-  }
-
-  private showGhosts() {
-    if (!this.board) return;
-    const note = this.current?.id;
-    const peers = this.livePeers();
-    const ink: RemoteInk[] = [];
-    for (const g of this.ghosts.values()) {
-      if (g.note !== note) continue;
-      const p = peers.find((x) => x.id === g.from);
-      if (p) ink.push({ color: p.color, label: p.name, lines: g.lines });
-    }
-    this.board.setRemoteInk(ink);
+    if (m.t === 'saved' && m.note === this.current?.id) this.loadLive(from);
   }
 
   /** A device saved a change to the open note: show it now, or as soon as this device can. */
@@ -819,21 +743,8 @@ export class App {
         return;
       }
       this.liveLoad = null;
-      // Its ink is on the page now: the copy drawn as it was drawn goes.
-      for (const [k, g] of this.ghosts) if (g.from === job.from && g.ended) this.ghosts.delete(k);
-      this.showGhosts();
     };
     void attempt();
-  }
-
-  /** This device's changes are saved: tell the devices that have those notes open. */
-  private liveSaved() {
-    const live = this.opts.live;
-    if (!live || !this.liveChanged.size) return;
-    // Ink finished here is said to be finished first, so its live copy goes once its save is shown.
-    if (this.board) this.sendInk();
-    for (const note of this.liveChanged) live.send({ t: 'saved', note });
-    this.liveChanged.clear();
   }
 
   // ----------------------------- layout -----------------------------

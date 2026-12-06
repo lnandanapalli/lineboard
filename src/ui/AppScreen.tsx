@@ -325,13 +325,13 @@ function StripControls({ app }: { app: App }) {
   );
 }
 
-/** The account's other devices with this note open too: a dot in each one's colour (its ink is shown in it). */
+/** The account's other devices with this note open too: a dot in each one's colour (their changes are marked in it). */
 function LivePeers({ app }: { app: App }) {
   useView(app, 'live');
   useView(app, 'notes'); // another note opened
   const peers = app.livePeers();
   if (!peers.length) return null;
-  const label = `Also open on ${peers.map((p) => p.name).join(', ')}. Their ink shows in their colour as it is drawn.`;
+  const label = `Also open on ${peers.map((p) => p.name).join(', ')}. Their changes show as soon as they are saved, marked in their colour.`;
   return (
     <div className="live-peers" role="status" aria-label={label} title={label}>
       {peers.slice(0, 4).map((p) => (

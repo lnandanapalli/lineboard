@@ -54,11 +54,10 @@ your hand sits, scroll the page underneath, and keep writing. That line is where
   action on something another device has deleted meanwhile (renaming it, moving a note into it) fails with
   a clear message instead of silently doing nothing, and the app catches up.
 - **Live between your own devices.** With the same note open on two of your devices (signed in to the same
-  account), each shows the other in the top bar as a dot in its own colour. Ink being drawn appears on the
-  other device as it is drawn, in that colour with the device's name at the tip. Once a change is saved,
-  the other device shows it at once, marked briefly in that colour. It works only between one account's
-  devices: there is no sharing with other people. With encryption on, what the devices send each other is
-  encrypted too.
+  account), each shows the other in the top bar as a dot in its own colour. Once a change is saved, the
+  other device shows it at once, marked briefly in that colour: after each stroke, or once a second while
+  writing (never mid-stroke), to keep the messages few. It works only between one account's devices: there
+  is no sharing with other people. With encryption on, what the devices send each other is encrypted too.
 - **Clear page.** The toolbar button next to Undo and Redo erases everything on the page after asking. It is
   one undo step, and the page as it was stays in version history.
 - **Search** (Ctrl/⌘ K, or Search in the sidebar): note titles and notebook names, each result labelled. Forgiving
