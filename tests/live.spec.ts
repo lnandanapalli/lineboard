@@ -164,3 +164,25 @@ test('another device’s ink is not drawn over a version being looked at in vers
   await expect.poll(() => colorAt(B.page, 2, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 3000 }).not.toBeNull();
   await send(A.cdp, 'touchEnd', []);
 });
+
+test('opening version history while another device’s change is marked stops drawing frames', async ({ browser }) => {
+  test.setTimeout(60_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  await expect(B.page.locator('.live-peer')).toHaveCount(1);
+  const y = stripY(A.geo, 0);
+  await drag(A.cdp, A.geo.areaX + 100, y, A.geo.areaX + 300, y);
+  await expect.poll(() => colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 4000 }).not.toBeNull();
+  await B.page.getByRole('button', { name: 'Version history' }).click();
+  await B.page.waitForTimeout(2500); // past the mark's time
+  const frames = await B.page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        let n = 0;
+        const raf = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (cb) => (n++, raf(cb));
+        setTimeout(() => done(n), 1000);
+      }),
+  );
+  expect(frames).toBeLessThan(5);
+});

@@ -772,6 +772,7 @@ export class Board {
     this.clearSelection();
     this.cancelActive();
     this.eraserCursor = null;
+    this.flash = null; // another device's change is not part of the version shown
     // Gone ink first, so what is there now is drawn over it.
     const order = strokes.filter(({ s }) => drawable(s)).sort((a, b) => Number(b.mark === 'removed') - Number(a.mark === 'removed'));
     this.preview = { items: order.map(({ s, mark }) => ({ c: this.measure(s), mark })), drag: null };
@@ -2465,8 +2466,8 @@ export class Board {
     this.dirty = { bg: false, ink: false, live: false, margin: false };
     // Placeholders for pictures being added shimmer, so keep drawing while any are shown.
     if (this.pending.size && !REDUCED_MOTION()) this.invalidate('live');
-    // Another device's change fades out of its colour.
-    if (this.flash) this.invalidate('live');
+    // Another device's change fades out of its colour (not while a version is shown: it is not drawn).
+    if (this.flash && !this.preview) this.invalidate('live');
   }
 
   private visibleStrips(): [number, number] {
