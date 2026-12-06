@@ -40,7 +40,8 @@ const inkAt = (page: Page, x: number, y: number) =>
 
 test('the open note shows ink drawn on another device: on coming back to it, and while it stays open', async ({ browser }) => {
   test.setTimeout(60_000);
-  const A = await device(browser);
+  // Without live sync (live.spec.ts), so this checks the catching up that works without it.
+  const A = await device(browser, { notebooks: [], notes: [], strokes: [], settings: null, keys: null, sessions: [], factors: [], passkeys: [], passwordChanges: 0, password: 'secret123', noLive: true });
   const line = (D: typeof A, x: number, strip = 0) => drag(D.cdp, D.geo.areaX + x, stripY(D.geo, strip), D.geo.areaX + x + 100, stripY(D.geo, strip));
   await line(A, 50);
   await expect.poll(() => A.db.strokes.length).toBe(1);
@@ -172,11 +173,14 @@ test('the same text box edited on two devices keeps both edits', async ({ browse
   await expect.poll(() => A.db.strokes.length).toBe(1);
   const B = await device(browser, A.db);
   await tapMargin(B.cdp, B.geo, 0);
-  for (const [D, word] of [[A, ' from A'], [B, ' from B']] as const) {
+  // Both open the box, then each types and closes it (B's edit started from the box before A's).
+  for (const D of [A, B]) {
     await D.page.keyboard.press('t');
     await send(D.cdp, 'touchStart', [tp(D.geo.areaX + 110, stripY(D.geo, 0) - 4, PEN, 3)]);
     await send(D.cdp, 'touchEnd', []);
     await D.page.keyboard.press('End');
+  }
+  for (const [D, word] of [[A, ' from A'], [B, ' from B']] as const) {
     await D.page.keyboard.type(word);
     await D.page.keyboard.press('Escape');
     await D.page.waitForTimeout(800);

@@ -1,4 +1,4 @@
-import type { Page, Route } from '@playwright/test';
+import type { Page, Route, WebSocketRoute } from '@playwright/test';
 
 /**
  * A tiny in-memory stand-in for the Supabase endpoints Lineboard uses (auth + its tables),
@@ -47,6 +47,10 @@ export interface MockDb {
   images?: Map<string, { body: Buffer; type: string }>;
   /** Set once delete_my_account ran: the user no longer exists. */
   deleted?: boolean;
+  /** Set to make Realtime refuse the live channel (a database that predates live sync). */
+  noLive?: boolean;
+  /** Live messages relayed between devices (event and payload), for checks. */
+  liveSent?: { event: string; payload: unknown }[];
   /** Bot check on (Supabase "CAPTCHA protection"): auth requests need a token; the ones received. */
   captcha?: boolean;
   captchaTokens?: string[];
@@ -163,6 +167,9 @@ export async function mockSupabase(page: Page, shared?: MockDb, opts: { captcha?
   /** The schema's row-level security "with check" for encryption. */
   const allowed = (table: 'notebooks' | 'notes' | 'strokes', r: Row) =>
     !encryptionRequired() || !!r[{ notebooks: 'name_enc', notes: 'title_enc', strokes: 'enc' }[table]];
+
+  // Supabase Realtime (the account's live channel between its devices).
+  await page.routeWebSocket(/\/realtime\/v1\/websocket/, (ws) => realtime(db, ws));
 
   await page.route(`${MOCK_URL}/**`, async (route) => {
     const req = route.request();
@@ -595,4 +602,112 @@ export function recoveryHash(db: MockDb, ua = 'Mozilla/5.0 (Linux; Android 14) C
   const session: Session = { id: crypto.randomUUID(), aal: 'aal1', user_agent: ua, ip: '198.51.100.4', created_at: new Date().toISOString() };
   db.sessions.push(session);
   return `#access_token=${jwt(session)}&expires_in=3600&expires_at=${Math.floor(Date.now() / 1000) + 3600}&refresh_token=refresh-${session.id}&token_type=bearer&type=recovery`;
+}
+
+// ----------------------------- Realtime -----------------------------
+
+/** One device's connection, and the live channel it joined. */
+interface Member {
+  ws: WebSocketRoute;
+  topic: string;
+  joinRef: string;
+  key: string;
+  meta: Record<string, unknown> | null;
+}
+const hubs = new WeakMap<MockDb, Set<Member>>();
+
+/**
+ * A stand-in for Supabase Realtime (Phoenix protocol, vsn 2.0.0) with the schema's rule: a private
+ * channel "lb-live:<user id>" that only that user's signed-in sessions may join. Relays broadcasts
+ * to the channel's other members and keeps their presence.
+ */
+function realtime(db: MockDb, ws: WebSocketRoute) {
+  let hub = hubs.get(db);
+  if (!hub) hubs.set(db, (hub = new Set()));
+  const members = hub;
+  const mine = new Set<Member>();
+  const push = (to: WebSocketRoute, joinRef: string | null, ref: string | null, topic: string, event: string, payload: unknown) => {
+    try {
+      to.send(JSON.stringify([joinRef, ref, topic, event, payload]));
+    } catch {
+      /* closed */
+    }
+  };
+  const diff = (topic: string, joins: Record<string, unknown>, leaves: Record<string, unknown>) => {
+    for (const m of members) if (m.topic === topic) push(m.ws, null, null, topic, 'presence_diff', { joins, leaves });
+  };
+  const leave = (m: Member) => {
+    members.delete(m);
+    mine.delete(m);
+    if (m.meta) diff(m.topic, {}, { [m.key]: { metas: [m.meta] } });
+  };
+  const relay = (from: Member, event: string, payload: unknown) => {
+    (db.liveSent ??= []).push({ event, payload });
+    for (const m of members) if (m !== from && m.topic === from.topic) push(m.ws, null, null, m.topic, 'broadcast', { type: 'broadcast', event, payload });
+  };
+  ws.onMessage((raw) => {
+    if (typeof raw !== 'string') {
+      // A broadcast in binary (kind 3: a user's broadcast push).
+      const b = raw;
+      if (b[0] !== 3) return;
+      const [jl, rl, tl, el, ml, enc] = [b[1], b[2], b[3], b[4], b[5], b[6]];
+      let o = 7;
+      const take = (n: number) => b.subarray(o, (o += n)).toString();
+      const joinRef = take(jl), ref = take(rl), topic = take(tl), event = take(el);
+      take(ml);
+      const body = b.subarray(o);
+      const m = [...mine].find((x) => x.topic === topic && x.joinRef === joinRef);
+      if (m) relay(m, event, enc === 1 ? JSON.parse(body.toString() || 'null') : body);
+      if (ref) push(ws, joinRef, ref, topic, 'phx_reply', { status: 'ok', response: {} });
+      return;
+    }
+    const [joinRef, ref, topic, event, payload] = JSON.parse(raw) as [string, string, string, string, Record<string, unknown>];
+    const reply = (status: string, response: unknown = {}) => push(ws, joinRef, ref, topic, 'phx_reply', { status, response });
+    if (topic === 'phoenix') return reply('ok');
+    const m = [...mine].find((x) => x.topic === topic);
+    if (event === 'phx_join') {
+      let claims: { sub?: string; session_id?: string } = {};
+      try {
+        claims = JSON.parse(Buffer.from(String(payload.access_token ?? '').split('.')[1] ?? '', 'base64url').toString() || '{}');
+      } catch {
+        /* no token */
+      }
+      const config = (payload.config ?? {}) as { private?: boolean; presence?: { key?: string } };
+      const ok = !db.noLive && config.private === true && claims.sub === USER_ID && topic === 'realtime:lb-live:' + USER_ID && db.sessions.some((x) => x.id === claims.session_id);
+      if (!ok) return reply('error', { reason: `Unauthorized: You do not have permissions to read from this Channel topic: ${topic}` });
+      if (m) leave(m);
+      const member: Member = { ws, topic, joinRef, key: config.presence?.key || crypto.randomUUID(), meta: null };
+      members.add(member);
+      mine.add(member);
+      reply('ok', { postgres_changes: [] });
+      const state: Record<string, unknown> = {};
+      for (const x of members) if (x.topic === topic && x.meta) state[x.key] = { metas: [x.meta] };
+      push(ws, joinRef, null, topic, 'presence_state', state);
+      return;
+    }
+    if (!m) return reply('error', { reason: 'not joined' });
+    if (event === 'phx_leave') {
+      leave(m);
+      return reply('ok');
+    }
+    if (event === 'presence') {
+      if (payload.event === 'track') {
+        const old = m.meta;
+        m.meta = { ...(payload.payload as object), phx_ref: crypto.randomUUID() };
+        diff(topic, { [m.key]: { metas: [m.meta] } }, old ? { [m.key]: { metas: [old] } } : {});
+      } else if (payload.event === 'untrack' && m.meta) {
+        diff(topic, {}, { [m.key]: { metas: [m.meta] } });
+        m.meta = null;
+      }
+      return reply('ok');
+    }
+    if (event === 'broadcast') {
+      relay(m, String(payload.event), payload.payload);
+      return reply('ok');
+    }
+    reply('ok');
+  });
+  ws.onClose(() => {
+    for (const m of [...mine]) leave(m);
+  });
 }

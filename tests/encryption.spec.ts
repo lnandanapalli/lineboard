@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { TEST_STORAGE } from './storageState';
-import { attachBoard, drag, stripY } from './helpers';
+import { attachBoard, drag, PEN, send, stripY, tp } from './helpers';
 import { mockSupabase, USER_ID, type MockDb } from './mockSupabase';
 
 /** Optional end-to-end encryption: turning it on, unlocking on another device, recovery, turning it off. */
@@ -323,4 +323,42 @@ test('changing the passphrase never overwrites keys that were replaced on anothe
   await dlg.getByRole('button', { name: 'Change passphrase' }).click();
   await expect(dlg.locator('.enc-error')).toContainText('changed on another device');
   expect(db.keys).toEqual(replaced);
+});
+
+test('with encryption on, what devices send each other live is encrypted too, and still shown', async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  const db = await mockSupabase(page);
+  await signIn(page);
+  await attachBoard(page);
+  await enableEncryption(page);
+  await page.locator('.settings-close').click();
+  const tablet = await otherDevice(browser, db);
+  await signIn(tablet);
+  await tablet.getByLabel('Encryption passphrase').fill(PASS);
+  await tablet.getByRole('button', { name: 'Unlock' }).click();
+  const T = await attachBoard(tablet);
+  // Each sees the other (their presence is encrypted: the server cannot read which note, or what device).
+  await expect(page.locator('.live-peer')).toHaveCount(1);
+  await expect(tablet.locator('.live-peer')).toHaveCount(1);
+
+  // Drawn on the tablet with the pen still down: shown on the other device, though only ciphertext went.
+  const y = stripY(T.geo, 0);
+  await send(T.cdp, 'touchStart', [tp(T.geo.areaX + 100, y, PEN, 1)]);
+  for (let i = 1; i <= 10; i++) await send(T.cdp, 'touchMove', [tp(T.geo.areaX + 100 + i * 20, y, PEN, 1)]);
+  const live = () =>
+    page.evaluate(([x, y]) => {
+      const c = document.querySelectorAll<HTMLCanvasElement>('.canvas-area canvas')[2];
+      const r = c.getBoundingClientRect();
+      const k = c.width / r.width;
+      return c.getContext('2d')!.getImageData(Math.round((x - r.left) * k), Math.round((y - r.top) * k), 1, 1).data[3] > 100;
+    }, [T.geo.areaX + 200, y] as const);
+  await expect.poll(live, { timeout: 4000 }).toBe(true);
+  await send(T.cdp, 'touchEnd', []);
+  const sent = db.liveSent ?? [];
+  expect(sent.length).toBeGreaterThan(0);
+  for (const m of sent) {
+    const p = m.payload as { x?: string; p?: unknown };
+    expect(p.p).toBeUndefined();
+    expect(String(p.x)).toMatch(/^v1\./);
+  }
 });
