@@ -65,8 +65,8 @@ test('another device on the same note shows in the top bar, and its ink shows as
   await drag(A.cdp, A.geo.areaX + 190, y - 20, A.geo.areaX + 210, y + 20);
   await expect.poll(() => colorAt(B.page, 1, bx, by), { timeout: 4000 }).toBeNull();
 
-  // B leaves: A no longer shows it.
-  await B.page.context().close();
+  // B leaves the page: A no longer shows it.
+  await B.page.goto('about:blank');
   await expect(A.page.locator('.live-peer')).toHaveCount(0);
 });
 

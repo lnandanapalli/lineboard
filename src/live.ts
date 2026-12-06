@@ -108,6 +108,21 @@ export class LiveLink {
     this.setPeers([]);
   }
 
+  /** The page is going away (closed, reloaded, or kept for going back to): leave now, not when the connection times out. */
+  leave() {
+    const ch = this.channel;
+    this.channel = null;
+    this.joined = false;
+    this.known.clear();
+    if (ch) void this.sb.removeChannel(ch).catch(() => {});
+    this.setPeers([]);
+  }
+
+  /** The page is shown again (going back to it): join again. */
+  rejoin() {
+    if (!this.channel) void this.start();
+  }
+
   /** The note this device has open now (null: none). */
   setNote(note: string | null) {
     // Encryption turned on or off, or this device unlocked: say it again, the way the others now read it.

@@ -677,6 +677,9 @@ export class App {
     };
     live.onMessage = (from, m) => this.liveMessage(from, m);
     void live.start();
+    // Closing or leaving the page: the other devices stop showing this one at once.
+    window.addEventListener('pagehide', () => live.leave(), { signal: this.abort.signal });
+    window.addEventListener('pageshow', (e) => e.persisted && live.rejoin(), { signal: this.abort.signal });
     const tick = setInterval(() => this.liveTick(), LIVE_TICK_MS);
     this.abort.signal.addEventListener('abort', () => clearInterval(tick));
   }
