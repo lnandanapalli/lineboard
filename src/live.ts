@@ -198,9 +198,12 @@ export class LiveLink {
     this.onMessage(w.from, m);
   }
 
+  private presenceSeq = 0;
   private async readPresence() {
     const ch = this.channel;
     if (!ch) return;
+    // Opening presence takes a moment: a read that started earlier must not finish later and win.
+    const seq = ++this.presenceSeq;
     const state = ch.presenceState() as Record<string, Wire[]>;
     const peers: Peer[] = [];
     for (const [id, metas] of Object.entries(state)) {
@@ -216,7 +219,7 @@ export class LiveLink {
       if (!h || typeof h.name !== 'string') continue;
       peers.push({ id, name: h.name.slice(0, 60), note: typeof h.note === 'string' ? h.note : null });
     }
-    if (this.channel !== ch) return;
+    if (this.channel !== ch || seq !== this.presenceSeq) return;
     for (const id of this.known.keys()) if (!(id in state)) this.known.delete(id);
     this.setPeers(peers);
   }

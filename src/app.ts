@@ -628,7 +628,9 @@ export class App {
     let stamp: string | null | undefined;
     try {
       // The stamp before the ink: a change made between the two is seen again at the next check.
-      stamp = this.store.noteStamp ? await this.store.noteStamp(n.id) : undefined;
+      // Not for another device's change shown at once (`flash`): only the ink is loaded then, and the
+      // regular check still has to notice the note's other changes (a rename) by its stamp.
+      stamp = this.store.noteStamp && !flash ? await this.store.noteStamp(n.id) : undefined;
       loaded = await this.store.loadStrokes(n.id);
     } catch {
       return false; // offline: keep what is on screen

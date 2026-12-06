@@ -129,3 +129,18 @@ test('two changes saved in quick succession: a slow load of the first does not b
   expect(await second()).not.toBeNull();
   expect(await colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0))).not.toBeNull();
 });
+
+test('a rename made just before a stroke still reaches the other device, though the stroke was shown at once', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const A = await device(browser);
+  const B = await device(browser, A.db);
+  await expect(B.page.locator('.live-peer')).toHaveCount(1);
+  await A.page.locator('.title-input').fill('Renamed on A');
+  await A.page.locator('.title-input').press('Enter');
+  await expect.poll(() => A.db.notes[0]?.title).toBe('Renamed on A');
+  const y = stripY(A.geo, 0);
+  await drag(A.cdp, A.geo.areaX + 100, y, A.geo.areaX + 300, y);
+  await expect.poll(() => colorAt(B.page, 1, B.geo.areaX + 200, stripY(B.geo, 0)), { timeout: 4000 }).not.toBeNull();
+  // B's regular check (every 20 s) still sees the note changed, and picks up its new title.
+  await expect(B.page.locator('.title-input')).toHaveValue('Renamed on A', { timeout: 45_000 });
+});
